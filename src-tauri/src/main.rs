@@ -8,7 +8,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             engine::rpc,
             engine::rest,
-            engine::transcribe_local
+            engine::transcribe_local,
+            engine::answer_clarification
         ])
         .run(tauri::generate_context!())
         .expect("Hermes Desk could not open its window");

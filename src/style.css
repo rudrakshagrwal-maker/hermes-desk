@@ -49,11 +49,12 @@ textarea { resize: vertical; }
 .window-buttons button:hover { background: var(--hover); }
 .window-buttons button:last-child:hover { background: #a92926; color: white; }
 .sidebar, .stage { min-height: 0; min-width: 0; }
-.sidebar { display: flex; flex-direction: column; gap: 8px; padding: 2px 7px 0 3px; overflow-y: auto; }
+.sidebar { display: flex; flex-direction: column; gap: 8px; padding: 2px 7px 0 3px; overflow: hidden; }
 .masthead { font-weight: 650; display: flex; align-items: center; justify-content: space-between; min-height: 22px; }
 .sidebar nav { display: grid; gap: 2px; }
 .nav, .room-row, .search-result { border: 0; background: transparent; min-height: 42px; width: 100%; text-align: left; }
-.settings-link { margin-top: auto; }
+.sidebar-scroll { min-height: 0; flex: 1; overflow-y: auto; }
+.settings-link { flex-shrink: 0; }
 .section-label { font-size: 11px; color: var(--muted); font-weight: 500; padding: 4px 7px; }
 .machine-tree, .room-list { min-width: 0; }
 .machine summary { min-height: 42px; font-weight: 650; padding: 0 4px 0 7px; }
@@ -154,3 +155,5 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0; min-wid
 .routine-link, .routine-block { display: block; margin: 4px 0; white-space: normal; text-align: left; }
 .search-result { overflow: hidden; text-overflow: ellipsis; min-height: 28px; }
 .dialog-close { width: auto; padding-inline: 7px; }
+.live-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+.live-message:empty { display: none; }

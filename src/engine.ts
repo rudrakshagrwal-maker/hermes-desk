@@ -13,12 +13,15 @@ export const machineLabel = (machine: Machine) => machine.ssh ? 'Hetzner box' : 
 export const preview = import.meta.env.DEV && new URLSearchParams(location.search).get('preview') === '1'
 
 export const rpc = (machine: Machine, method: string, params: Data = {}) =>
-  preview ? fixture(method, params) : invoke<Data>('rpc', { machine, method, params })
+  preview ? fixture(method, params, machine) : invoke<Data>('rpc', { machine, method, params })
 
 export const rest = (machine: Machine, path: string, profile = 'default', method = 'GET', body?: Data, query: Record<string, string> = {}) =>
-  preview ? fixture(path, { profile, ...body }) : invoke<Data>('rest', {
+  preview ? fixture(path, { profile, ...body }, machine) : invoke<Data>('rest', {
     machine, path, profile, method, body: body ?? null, query: Object.entries(query)
   })
+
+export const answerClarification = (machine: Machine, request: string, answers: Data) =>
+  preview ? Promise.resolve() : invoke('answer_clarification', { machine, request, answers })
 
 export function onGateway(action: (machine: string, frame: Data) => void) {
   if (!preview) void listen<{ machine: string; frame: Data }>('hermes-event', ({ payload }) => action(payload.machine, payload.frame))
@@ -36,13 +39,14 @@ const demoMessages = [
   { role: 'user', content: 'Keep the other items moving.' },
   { role: 'assistant', content: 'I’ll continue the checks and put the results here.' }
 ]
-function fixture(action: string, params: Data): Promise<Data> {
+function fixture(action: string, params: Data, machine: Machine): Promise<Data> {
   let result: Data
   switch (action) {
-    case 'profiles.list': result = { profiles: demoProfiles }; break
+    case 'profiles.list': result = { profiles: machine.ssh ? demoProfiles :
+      demoProfiles.filter(profile => profile.name === 'default') }; break
     case 'session.resume': result = { session_id: 'preview', stored_session_id: 'preview', messages: demoMessages }; break
-    case 'approval.pending': result = params.profile === 'default' ? { pending: [{ id: 'preview-approval', command: 'Prepare the supplier follow-up', session_id: 'preview' }] } : {}; break
-    case 'groups.list': result = { rooms: [{ room_id: 'sample-room', name: 'Company leads' }] }; break
+    case 'approval.pending': result = params.profile === 'default' && !machine.ssh ? { pending: [{ id: 'preview-approval', command: 'Prepare the supplier follow-up', session_id: 'preview' }] } : {}; break
+    case 'groups.list': result = { rooms: machine.ssh ? [{ room_id: 'sample-room', name: 'Company leads' }] : [] }; break
     case 'groups.log': result = { events: [] }; break
     case 'mcp.servers.status': result = { servers: [{ name: 'google-workspace', status: 'connected', tools: 14 }, { name: 'chrome-devtools', status: 'disabled', tools: 0 }] }; break
     case '/api/status': result = { gateway_running: true, gateway_platforms: { telegram: { state: 'connected' } } }; break

@@ -73,12 +73,12 @@ export function newAgent(machines: Machine[], initial: Machine, done: () => void
   details.append(el('summary', '', 'Add a routine'), routine.root)
 }
 
-export async function renderConnections(body: HTMLElement, machines: Machine[], connect: () => void) {
+export async function renderConnections(body: HTMLElement, machines: Machine[], settings: () => void) {
   for (const machine of machines) {
     const card = el('section', 'card machine-card')
     const header = el('div', 'row')
     const indicator = dot('unknown')
-    header.append(indicator, el('h2', '', machineLabel(machine)), button('Connect', connect))
+    header.append(indicator, el('h2', '', machineLabel(machine)), button('Open settings', settings))
     card.append(header)
     body.append(card)
     const read = async () => {
@@ -94,7 +94,7 @@ export async function renderConnections(body: HTMLElement, machines: Machine[], 
         group.append(el('h3', '', heading))
         for (const [name, detail, state] of data) {
           const row = el('div', 'row connection-row')
-          row.append(dot(state), el('strong', '', name), el('small', '', detail))
+          row.append(dot(state), el('strong', '', name), el('small', '', detail), button('Open settings', settings))
           group.append(row)
         }
         if (!data.length) group.append(el('p', 'muted', 'No status reported'))

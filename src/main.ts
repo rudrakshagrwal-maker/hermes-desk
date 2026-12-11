@@ -1,7 +1,7 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { list, machineId, machineLabel, number, onGateway, preview, record, rest, rpc, str, type Data, type Machine } from './engine'
+import { answerClarification, list, machineId, machineLabel, number, onGateway, preview, record, rest, rpc, str, type Data, type Machine } from './engine'
 import { machineDialog, newAgent, renderConnections } from './forms'
-import { createAssignment, repeatFields, routineEditor } from './routines'
+import { createAssignment, occurrences, repeatFields, routineEditor } from './routines'
 import { renderSettings } from './settings'
 import { button, dialog, dot, el, errorText, field, input, orb, panel, picker } from './ui'
 import { recordVoice } from './voice'
@@ -11,7 +11,7 @@ interface Agent {
   key: string; machine: Machine; profile: string; title: string; company: string
   description: string; stored: string; last: string; time: number; unread: boolean; working: boolean
 }
-interface Thread { runtime?: string; history?: Data[]; prompts?: Data[]; inflight?: Promise<void> }
+interface Thread { runtime?: string; history?: Data[]; prompts?: Data[]; inflight?: Promise<void>; started?: number; partial?: string }
 interface Room { key: string; machine: Machine; id: string; name: string }
 type Screen = 'Home' | 'Agents' | 'Connections' | 'Routines' | 'Settings' | 'Chat'
 
@@ -43,7 +43,9 @@ const masthead = el('div', 'masthead', 'Hermes Desk')
 masthead.setAttribute('data-tauri-drag-region', '')
 if (preview) masthead.append(el('small', '', 'Sample data'))
 const settingsButton = button('Settings', () => render('Settings'), 'nav settings-link')
-sidebar.append(masthead, searchBox, nav, searchResults, machineTree, roomList, settingsButton)
+const sidebarScroll = el('div', 'sidebar-scroll')
+sidebarScroll.append(searchResults, machineTree, roomList)
+sidebar.append(masthead, searchBox, nav, sidebarScroll, settingsButton)
 app.append(titlebar, sidebar, stage)
 
 let machines: Machine[] = [{}]
@@ -222,7 +224,7 @@ function render(view: Screen) {
     if (!agents.length) target.append(el('p', 'muted', 'No connected agents.'), button('Connections', () => render('Connections')))
     body.append(target)
   }
-  if (view === 'Connections') void renderConnections(body, machines, connectComputer)
+  if (view === 'Connections') void renderConnections(body, machines, () => render('Settings'))
   if (view === 'Routines') void showCalendar(body)
   if (view === 'Settings') void renderSettings(body, machines, setPainted)
 }
@@ -267,7 +269,11 @@ async function ensureThread(agent: Agent, create = false, refresh = false) {
     state.runtime = str(snapshot.session_id, state.runtime)
     agent.stored = str(snapshot.stored_session_id, agent.stored)
     if (Array.isArray(snapshot.messages)) state.history = list(snapshot.messages)
-    state.prompts = list(snapshot.prompts)
+    state.prompts = [
+      ...list(snapshot.prompts).filter(prompt => prompt.kind !== 'clarify'),
+      ...list(snapshot.open_requests).filter(request => request.method === 'clarify')
+        .map(request => ({ ...record(request.params), kind: 'clarify', request_id: request.id }))
+    ]
     agent.working = snapshot.running === true
     if (!state.runtime && !preview) throw new Error('Hermes did not return a thread.')
   })()
@@ -312,8 +318,25 @@ function approvalCard(agent: Agent, data: Data) {
     } catch (failure) { error.textContent = errorText(failure) }
     finally { actions.inert = false }
   }
-  if (data.kind === 'clarify') actions.append(button('Open chat', () => openChat(agent)))
-  else actions.append(button('Allow', () => void answer('once'), 'primary'), button('Deny', () => void answer('deny')))
+  if (data.kind === 'clarify') {
+    const controls = list(data.questions).map(question => {
+      const control = input('Your answer')
+      card.append(field(str(question.question, 'Question'), control))
+      return [str(question.qid), control] as const
+    })
+    if (controls.length) actions.append(button('Answer', async () => {
+      actions.inert = true
+      try {
+        await answerClarification(agent.machine, str(data.request_id), Object.fromEntries(
+          controls.map(([id, control]) => [id, control.value.trim() || null])))
+        thread(agent).prompts = (thread(agent).prompts || []).filter(prompt => prompt !== data)
+        card.remove()
+        if (current === 'Home') render('Home')
+      } catch (failure) { error.textContent = errorText(failure) }
+      finally { actions.inert = false }
+    }, 'primary'))
+    else actions.append(button('Open chat', () => openChat(agent)))
+  } else actions.append(button('Allow', () => void answer('once'), 'primary'), button('Deny', () => void answer('deny')))
   card.append(actions, error)
   return card
 }
@@ -414,10 +437,27 @@ function showChat(agent: Agent) {
   const status = el('p', 'composer-status muted')
   let effort = ''
   let model = ''
+  let provider = ''
+  let attachment: File | undefined
+  const filePicker = el('input')
+  filePicker.type = 'file'
+  filePicker.accept = 'image/png,image/jpeg,image/webp'
+  filePicker.hidden = true
+  const attach = button('+', () => filePicker.click())
+  attach.setAttribute('aria-label', 'Attach image')
+  filePicker.addEventListener('change', () => {
+    const file = filePicker.files?.[0]
+    if (file && file.size <= 5 * 1024 * 1024) {
+      attachment = file
+      status.textContent = 'Attached ' + file.name
+    } else if (file) status.textContent = 'Choose an image under 5 MB.'
+    filePicker.value = ''
+  })
   const modelMenu = button('Model', async () => {
     try {
       const info = await rest(agent.machine, '/api/model/info', agent.profile)
       const control = input('Model ID', model || str(info.model))
+      provider = str(info.provider)
       const choice = dialog('Model for the next message', [field('Model ID', control),
         el('small', 'muted', str(info.provider)), button('Use model', () => {
           model = control.value.trim(); modelMenu.textContent = model || 'Model'; choice.close()
@@ -453,6 +493,9 @@ function showChat(agent: Agent) {
       }
     }
     if (agent.working) {
+      const streaming = el('p', 'live-message', state.partial || '')
+      streaming.dataset.liveMessage = ''
+      messages.append(streaming)
       const working = el('div', 'working-label row')
       working.append(dot('working'), el('span', '', agent.title + ' is working'))
       messages.append(working)
@@ -467,10 +510,32 @@ function showChat(agent: Agent) {
     status.textContent = ''
     try {
       await ensureThread(agent, true)
+      let modelOverride: Data = {}
+      if (model || effort) {
+        const info = model ? {} : await rest(agent.machine, '/api/model/info', agent.profile)
+        const selected = model || str(info.model)
+        if (!selected) throw new Error('Select a model before changing the effort.')
+        modelOverride = { model_override: { model: selected, provider: provider || str(info.provider) || undefined,
+          reasoning: effort || undefined } }
+      }
+      if (attachment) {
+        const file = attachment
+        const base64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(String(reader.result).split(',')[1])
+          reader.onerror = reject
+          reader.readAsDataURL(file)
+        })
+        const attached = await rpc(agent.machine, 'image.attach_bytes', {
+          profile: agent.profile, session_id: state.runtime, filename: file.name, content_base64: base64
+        })
+        if (attached.attached !== true && !preview) throw new Error('Hermes could not attach the image.')
+        attachment = undefined
+      }
       const result = await rpc(agent.machine, 'prompt.submit', {
         profile: agent.profile, session_id: state.runtime || 'preview', text: prompt,
         submission_id: crypto.randomUUID(), queued: true, surface: 'desktop',
-        ...(model || effort ? { model_override: { ...(model ? { model } : {}), ...(effort ? { reasoning: effort } : {}) } } : {})
+        ...modelOverride
       })
       state.history = [...(state.history || []), { role: 'user', content: prompt }]
       text.value = ''
@@ -516,7 +581,7 @@ function showChat(agent: Agent) {
     if (event.ctrlKey || event.metaKey) assignmentDialog(agent, text.value)
     else send.click()
   })
-  composeRow.append(button('Repeat', () => assignmentDialog(agent, text.value)), modelMenu,
+  composeRow.append(attach, filePicker, button('Repeat', () => assignmentDialog(agent, text.value)), modelMenu,
     picker('Effort', [['', 'Default effort'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], effort, next => { effort = next }),
     voice, button('Assign', () => assignmentDialog(agent, text.value)), send)
   controls.append(text, composeRow, status)
@@ -606,16 +671,22 @@ async function showCalendar(body: HTMLElement) {
   if (!body.isConnected) return
   const week = el('div', 'calendar')
   const now = new Date()
+  const start = new Date(now)
+  start.setDate(now.getDate() - (now.getDay() + 6) % 7)
+  start.setHours(0, 0, 0, 0)
+  const end = new Date(start)
+  end.setDate(start.getDate() + 7)
   for (let day = 0; day < 7; day++) {
-    const date = new Date(now)
-    date.setDate(now.getDate() - (now.getDay() + 6) % 7 + day)
+    const date = new Date(start)
+    date.setDate(start.getDate() + day)
     const column = el('section', 'card day')
     column.append(el('h3', '', date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' })))
     for (const { agent, jobs } of results) for (const job of jobs) {
-      const next = new Date(str(job.next_run_at))
-      if (next.toDateString() !== date.toDateString()) continue
-      column.append(button(time(next.getTime() / 1000) + '  ' + str(job.name, agent.title), () =>
-        routineEditor(agent.machine, agent.profile, job, () => render('Routines')), 'routine-block'))
+      for (const next of occurrences(job, start, end)) {
+        if (next.toDateString() !== date.toDateString()) continue
+        column.append(button(time(next.getTime() / 1000) + '  ' + str(job.name, agent.title), () =>
+          routineEditor(agent.machine, agent.profile, job, () => render('Routines')), 'routine-block'))
+      }
     }
     week.append(column)
   }
@@ -658,7 +729,7 @@ searchBox.addEventListener('input', () => {
 onGateway((machine, frame) => {
   const event = record(frame.params)
   const kind = str(event.type) || str(frame.method)
-  const payload = record(event.payload ?? event.data)
+  const payload = record(event.payload ?? event.data ?? frame.params)
   if (/^groups?\./.test(kind) || kind.startsWith('room.')) {
     if (activeRoom) threadRefresh?.()
     return
@@ -668,6 +739,11 @@ onGateway((machine, frame) => {
     (item.stored === sessionId || thread(item).runtime === sessionId))
   if (!agent) return
   const state = thread(agent)
+  if (kind === 'clarify' && str(frame.id)) {
+    state.prompts = [...(state.prompts || []).filter(prompt => prompt.request_id !== frame.id),
+      { ...payload, kind: 'clarify', request_id: frame.id }]
+    if (current === 'Home') render('Home')
+  }
   if (kind.includes('approval.request')) {
     const id = str(payload.prompt_id ?? payload.request_id)
     if (!(state.prompts || []).some(prompt => str(prompt.prompt_id ?? prompt.request_id) === id)) {
@@ -675,21 +751,51 @@ onGateway((machine, frame) => {
     }
     if (current === 'Home') render('Home')
   }
-  if (/start|running/.test(kind) && /(?:message|turn|prompt)\./.test(kind)) agent.working = true
-  if (/complete|settled|finished|message.end/.test(kind) && /(?:message|turn|prompt|session)\./.test(kind)) {
+  if (kind === 'message.start') {
+    agent.working = true
+    state.started = performance.now()
+    state.partial = ''
+  }
+  if (kind === 'message.delta') {
+    const chunk = str(payload.text)
+    if (!chunk) return
+    state.partial = (state.partial || '') + chunk
+    if (activeAgent === agent.key) {
+      const streaming = stage.querySelector('[data-live-message]')
+      if (streaming) streaming.textContent = state.partial
+    }
+    return
+  }
+  if (kind === 'message.complete') {
+    const elapsed = state.started ? (performance.now() - state.started) / 1000 : 0
+    state.started = undefined
+    state.partial = ''
     agent.working = false
     agent.unread = activeAgent !== agent.key
-    void ensureThread(agent, false, true).then(() => {
-      const last = state.history?.at(-1)
-      if (last) agent.last = content(last)
-      agent.time = Date.now() / 1000
-      redrawSidebar()
-      if (activeAgent === agent.key) threadRefresh?.()
-    }).catch(() => {})
+    refreshSettledThread(agent, elapsed)
+  }
+  if (kind === 'approval.cancelled') {
+    const id = str(payload.prompt_id || payload.request_id)
+    state.prompts = (state.prompts || []).filter(prompt => str(prompt.prompt_id || prompt.request_id) !== id)
+    if (current === 'Home') render('Home')
   }
   if (activeAgent === agent.key) threadRefresh?.()
   redrawSidebar()
 })
+
+function refreshSettledThread(agent: Agent, elapsed: number) {
+  void ensureThread(agent, false, true).then(() => {
+    const state = thread(agent)
+    const last = state.history?.at(-1)
+    if (last) {
+      agent.last = content(last)
+      if (last.role === 'assistant' && elapsed > 0) last.duration_s = elapsed
+    }
+    agent.time = Date.now() / 1000
+    redrawSidebar()
+    if (activeAgent === agent.key) threadRefresh?.()
+  }).catch(() => {})
+}
 
 setPainted(localStorage.getItem('desk.painted') === 'true')
 render('Home')

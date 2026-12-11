@@ -243,6 +243,7 @@ async fn dial(machine: &Machine, port: u16) -> Result<TcpStream, String> {
 struct Call {
     method: String,
     params: Value,
+    response_id: Option<String>,
     reply: oneshot::Sender<Reply>,
 }
 #[derive(Default)]
@@ -325,10 +326,21 @@ impl Connection {
         tokio::spawn(async move {
             let mut pending = HashMap::<u64, oneshot::Sender<Reply>>::new();
             let mut next = 0_u64;
+            let mut clarifications = std::collections::HashSet::<String>::new();
             loop {
                 tokio::select! {
                     Some(call) = receiver.recv() => {
                         pending.retain(|_, reply| !reply.is_closed());
+                        if let Some(request) = call.response_id {
+                            if !clarifications.remove(&request) {
+                                let _ = call.reply.send(Err("This request is no longer waiting.".into()));
+                                continue;
+                            }
+                            let response = json!({"jsonrpc": "2.0", "id": request, "result": call.params});
+                            if ws.send(Message::Text(response.to_string().into())).await.is_err() { break; }
+                            let _ = call.reply.send(Ok(json!({"ok": true})));
+                            continue;
+                        }
                         next += 1;
                         let frame = json!({ "jsonrpc": "2.0", "id": next, "method": call.method, "params": call.params });
                         pending.insert(next, call.reply);
@@ -343,6 +355,11 @@ impl Connection {
                                         else { Ok(frame["result"].take()) };
                                     let _ = reply.send(result);
                                 } else if frame.get("method").is_some() {
+                                    if frame["method"] == "clarify" {
+                                        if let Some(id) = frame["id"].as_str() {
+                                            if clarifications.len() < 100 { clarifications.insert(id.to_owned()); }
+                                        }
+                                    }
                                     let _ = app.emit("hermes-event", json!({ "machine": name, "frame": frame }));
                                 }
                             }
@@ -401,6 +418,7 @@ pub async fn rpc(
         "session.events.since",
         "approval.pending",
         "approval.respond",
+        "image.attach_bytes",
         "clarify.respond",
         "groups.list",
         "groups.create",
@@ -422,6 +440,7 @@ pub async fn rpc(
         .send(Call {
             method,
             params,
+            response_id: None,
             reply: send,
         })
         .await
@@ -430,6 +449,36 @@ pub async fn rpc(
         .await
         .map_err(|_| "The request timed out.")?
         .map_err(|_| "Gateway disconnected before the result arrived.".into())?
+}
+
+#[tauri::command]
+pub async fn answer_clarification(
+    machine: Machine,
+    request: String,
+    answers: Value,
+    engine: State<'_, Engine>,
+    app: tauri::AppHandle,
+) -> Reply {
+    if request.is_empty() || request.len() > 128 || !answers.is_object() {
+        return Err("Invalid clarification answer.".into());
+    }
+    let connection = engine.connect(&machine).await?;
+    let (send, receive) = oneshot::channel();
+    connection
+        .socket(&machine, app)
+        .await?
+        .send(Call {
+            method: String::new(),
+            params: json!({"answers": answers, "outcome": "submitted"}),
+            response_id: Some(request),
+            reply: send,
+        })
+        .await
+        .map_err(|_| "Gateway disconnected.")?;
+    timeout(Duration::from_secs(8), receive)
+        .await
+        .map_err(|_| "The answer timed out.")?
+        .map_err(|_| "Gateway disconnected before the answer was sent.".into())?
 }
 
 fn scoped_route(method: &str, path: &str) -> bool {

@@ -1,4 +1,4 @@
-import { rest, str, type Data, type Machine } from './engine'
+import { number, record, rest, str, type Data, type Machine } from './engine'
 import { button, dialog, el, errorText, field, input, picker } from './ui'
 
 export const schedules: [string, string][] = [
@@ -85,6 +85,37 @@ export function routineEditor(machine: Machine, profile: string, job: Data, chan
     }),
     button('Save', () => void update('PATCH', '', { name: title.value.trim(), prompt: prompt.value, schedule: schedule.value.trim() }), 'primary')
   )
+}
+
+export function occurrences(job: Data, start: Date, end: Date) {
+  if (job.enabled === false) return []
+  const next = typeof job.next_run_at === 'number' ? new Date(job.next_run_at * 1000) : new Date(str(job.next_run_at))
+  if (Number.isNaN(next.getTime()) || next >= end) return []
+  const schedule = record(job.schedule)
+  const expr = str(schedule.expr, str(job.schedule))
+  const times: Date[] = []
+  const minutes = number(schedule.minutes)
+  const weekday = /^\d+ \d+ \* \* (\*|1-5|[0-6])$/.exec(expr)?.[1]
+  const remaining = (job.repeat ?? null) === null ? Infinity : number(job.repeat)
+  if (next >= start) times.push(next)
+  if (remaining === 1) return times
+  if (minutes > 0) {
+    const interval = minutes * 60_000
+    let nextTime = next.getTime() + Math.max(1, Math.ceil((start.getTime() - next.getTime()) / interval)) * interval
+    while (nextTime < end.getTime() && times.length < Math.min(168, remaining)) {
+      times.push(new Date(nextTime)); nextTime += interval
+    }
+  } else if (weekday) {
+    const date = new Date(next)
+    for (let day = 0; day < 15 && times.length < remaining; day++) {
+      date.setDate(date.getDate() + (weekday.length === 1 && weekday !== '*' ? 7 : 1))
+      if (date >= end) break
+      if (date >= start && (weekday !== '1-5' || (date.getDay() > 0 && date.getDay() < 6))) {
+        times.push(new Date(date))
+      }
+    }
+  }
+  return times
 }
 
 function recordSchedule(job: Data) {
