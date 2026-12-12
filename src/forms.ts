@@ -1,8 +1,7 @@
-import { conflict } from './main'
+import { conflict, machineNames } from './main'
 import { modelPicker } from './models'
-import { machineId, machineLabel, list, record, rest, rpc, str, type Data, type Machine } from './engine'
+import { machineLabel, list, record, rest, rpc, str, type Data, type Machine } from './engine'
 import { button, dialog, dot, el, errorText, field, input, picker } from './ui'
-import { createAssignment, repeatFields } from './routines'
 
 export function machineDialog(connected: (machine: Machine) => void) {
   const address = input('user@host')
@@ -23,55 +22,62 @@ export function machineDialog(connected: (machine: Machine) => void) {
   const root = dialog('Connect a computer', [field('SSH address', address), field('Key filename in .ssh (optional)', identity), hint, save])
 }
 
-export function newAgent(machines: Machine[], initial: Machine, done: () => void) {
-  let machine = initial
-  let company = 'none'
-  let created = ''
-  const name = input('Listing monitor')
-  const job = input('Check listings and report changes')
+export function newAgent(panel: HTMLElement, machines: Machine[], available: (m: Machine) => boolean,
+  done: (machine: Machine, profile: string) => Promise<void>) {
+  panel.className = 'popup agent-form'
+  const name = input('Piper'), title = input('Comment replies')
+  const job = el('textarea')
+  job.placeholder = 'What should this agent do?'
   const model = modelPicker()
-  void model.load(machine)
-  const routine = repeatFields()
-  const status = el('p', 'muted')
-  const create = button('Create agent', async () => {
-    const display = name.value.trim()
-    if (!created && conflict(display)) { status.textContent = conflict(display); return }
-    const slug = display.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-    if (!slug || !job.value.trim()) { status.textContent = 'Enter a name and a job.'; return }
+  const company = picker('Company', [['none','None'],['safure','SAFURE'],['ecovalley','EcoValley'],['a2z','A2Z']], 'none', ()=>{})
+  const options = machineNames.map(label => machines.find(m=>machineLabel(m) === label && available(m)))
+  let machine = options.find(Boolean)
+  const select = picker('Machine', machineNames.map((label,i)=>[label,label+(options[i] ? '' : ' offline')]),
+    machine ? machineLabel(machine) : machineNames[0], label=>{
+      machine = options[machineNames.indexOf(label)]
+      if (machine) void model.load(machine)
+    })
+  options.forEach((m,i)=>select.options[i].disabled = !m)
+  if (machine) void model.load(machine)
+  else model.menu.disabled = true
+  const status = el('small','muted',machine ? '' : 'All machines offline.')
+  const pair = el('div','row')
+  pair.append(field('Machine',select),field('Company',company))
+  let created = ''
+  const create = button('Create',async ()=>{
+    const display = name.value.trim(), description = title.value.trim()
+    const slug = display.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')
+    if (!machine || !available(machine)) { status.textContent = 'Machine offline.'; return }
+    status.textContent = conflict(display)
+    if (status.textContent) return
+    if (!slug || !description || !job.value.trim()) { status.textContent = 'Enter a name, title and job.'; return }
     create.disabled = true
+    panel.inert = true
     try {
-      const schedule = routine.rule()
       if (!created) {
-        const result = await rpc(machine, 'profiles.create', {
-          name: slug, clone_from: 'default', share_auth: true, description: job.value.trim(),
-          soul: '## ' + display + '\n\nYour job: ' + job.value.trim() + '\n',
-          ...model.selected()
+        const result = await rpc(machine,'profiles.create',{
+          name:slug, clone_from:'default', share_auth:true, description,
+          soul:'## '+display+'\n\n'+job.value.trim()+'\n',
+          ...(model.selected() || model.current())
         })
-        created = str(result.name, slug)
-        name.readOnly = true
-        machinePicker.inert = true
+        if (result.ok === false || result.error) throw Error(str(result.error,'Could not create agent.'))
+        created = str(result.name) || slug
+        for (const control of [select,name,title,job,company,model.menu]) control.disabled = true
       }
-      const result = await rpc(machine, 'profiles.configure', {
-        name: created, ui_meta: { 'hermes-desk': { company, display_name: display } }
+      const result = await rpc(machine,'profiles.configure',{
+        name:created, ui_meta:{'hermes-desk':{company:company.value,display_name:display}}
       })
-      if (result.ok === false) throw new Error('The profile exists. Its appearance settings still need to be saved.')
-      if (schedule) await createAssignment(machine, created, job.value.trim(), schedule, '')
-      root.close()
-      done()
-    } catch (error) { status.textContent = errorText(error); if (created) create.textContent = 'Finish setup' }
-    finally { create.disabled = false }
-  }, 'primary')
-  const machinePicker = picker('Machine', machines.map(item => [machineId(item), machineLabel(item)]), machineId(machine), id => {
-    machine = machines.find(item => machineId(item) === id) || initial
-    void model.load(machine)
-  })
-  const root = dialog('New agent', [
-    field('Name', name), field('Job', job), field('Machine', machinePicker),
-    field('Company', picker('Company', [['none', 'None'], ['safure', 'SAFURE'], ['ecovalley', 'EcoValley'], ['a2z', 'A2Z']], company, value => { company = value })),
-    field('Model', model.menu), el('details', 'optional-routine'), status, create
-  ])
-  const details = root.querySelector('details')!
-  details.append(el('summary', '', 'Add a routine'), routine.root)
+      if (result.ok === false || result.error) throw Error(str(result.error,'Could not save appearance.'))
+      await done(machine,created)
+      if (panel.isConnected) panel.hidePopover()
+    } catch (error) {
+      status.textContent = errorText(error)
+      if (created) create.textContent = 'Finish setup'
+    } finally { panel.inert = create.disabled = false }
+  },'primary')
+  create.disabled = !machine
+  panel.replaceChildren(pair,field('Name',name),field('Title',title),field('Model',model.menu),field('Job',job),status,create)
+  name.focus()
 }
 
 export async function renderConnections(body: HTMLElement, machines: Machine[], settings: () => void) {

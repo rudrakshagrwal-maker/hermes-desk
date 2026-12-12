@@ -39,7 +39,11 @@ main {
 .search input,.composer textarea { border:0; padding:0; background:none; outline-offset:2px }
 .icon { display:block; width:17px; height:17px; flex:none; pointer-events:none }
 svg { fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round }
-nav { flex:1; overflow:auto; padding:0 9px }
+nav { flex:1; overflow-y:scroll; padding:0 5px 0 9px; scrollbar-width:auto; scrollbar-color:auto }
+nav::-webkit-scrollbar { width:4px }
+nav::-webkit-scrollbar-button { display:none }
+nav::-webkit-scrollbar-thumb { background:transparent }
+nav:hover::-webkit-scrollbar-thumb { background:#ffffff47; border-radius:4px }
 .groups h3,.machine h3 { padding:8px 10px 2px }
 .machine p { padding:5px 10px 12px }
 .machine.offline { opacity:.48; filter:grayscale(1) }
@@ -135,6 +139,7 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0; min-wid
 select { max-width:100%; padding:5px; color:inherit; background:#222; border:1px solid var(--line); border-radius:8px; font:inherit }
 .composer select { field-sizing:content; max-width:42%; min-width:0; text-overflow:ellipsis; border:0; background:transparent }
 option,optgroup { background:#222 }
+option:disabled { color:#888 }
 .contact.unread small { padding-right:14px }
 .approval { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; background:none; border-radius:14px; padding:15px }
 .approval small:empty { display:none }
@@ -144,7 +149,7 @@ option,optgroup { background:#222 }
 .dialog > .row { flex-wrap:wrap }
 .actions { font-size:14px }
 
-.popup { position:fixed; inset:auto; margin:0; width:min(312px,95vw); padding:10px; background:#1c1c1c; color:inherit; border:1px solid var(--line); border-radius:10px; font-size:13px }
+.popup { position:fixed; inset:auto; margin:0; width:min(312px,95vw); padding:10px; background:rgb(22 22 22 / 92%); color:inherit; border:1px solid var(--line); border-radius:10px; font-size:13px }
 .catalog { overflow:auto; max-height:min(270px,45vh); margin-top:6px; overflow-anchor:none }
 .catalog :is(button,h3) { display:block; width:100%; text-align:left; height:30px; padding:5px 9px; border:none }
 .catalog button:not(:hover,[data-selected=true]) { background:none }
@@ -157,9 +162,19 @@ option,optgroup { background:#222 }
 .stack .orb { width:20px; height:20px }
 .stack .orb + .orb { margin-left:-12px }
 .author { margin-bottom:6px; font-size:13px }
-.author .orb,.members .orb { width:22px; height:22px }
+.author .orb { width:22px; height:22px }
+.members .orb { width:32px; height:32px }
+.members label:has(:disabled) { cursor:default; opacity:.48; filter:grayscale(1) }
 .members { margin-block:10px; overflow:auto; max-height:55vh }
 .members h3 { padding:6px }
 .members label { padding:4px; cursor:pointer; overflow-wrap:anywhere }
 .members input { width:auto; min-height:0 }
 .popup .primary { width:100% }
+.popup { max-height:calc(100dvh - 46px); overflow:auto }
+.new-menu { width:152px; padding:5px }
+.new-menu button { width:100%; text-align:left; border:none }
+.new-menu button:not(:hover,:focus-visible) { background:none }
+.agent-form:popover-open { display:grid; gap:9px }
+.agent-form .field { min-width:0; flex:1 }
+.agent-form .muted:empty { display:none }
+.agent-form .model { width:100%; text-align:left }

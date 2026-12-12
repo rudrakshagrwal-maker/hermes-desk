@@ -1,7 +1,7 @@
 import { answerClarification, list, machineId, machineLabel, number, onGateway, startPaintings, preview, record, rest, rpc, str, type Data, type Machine } from './engine'
 import { groupChats } from './groups'
 import { modelPicker } from './models'
-import { button, dot, el, errorText, field, input, orb, picker } from './ui'
+import { button, dot, el, errorText, field, input, orb, picker, popup } from './ui'
 import { recordVoice } from './voice'
 import './style.css'
 import { measure, offline, outcome, providerError, sessionDelta, status, stuck, toolCall, usage, type Alarm, type Health, type Turn } from './health'
@@ -74,7 +74,8 @@ export function conflict(name: string, except?: Agent) {
 }
 const roster = el('nav')
 const groups = new Map<string, { group: HTMLElement; offline: HTMLElement }>()
-for (const name of ['Lappy','Hetzner Box','Mac mini']) {
+export const machineNames = ['Lappy','Hetzner Box','Mac mini']
+for (const name of machineNames) {
   const group = el('section','machine')
   const offline = el('p','muted','Not connected')
   offline.hidden = machines.some(m => machineLabel(m) === name)
@@ -101,7 +102,29 @@ const search = input('Search bots and chats')
 search.setAttribute('aria-label','Search bots and chats')
 search.type = 'search'
 searchRow.dataset.tauriDragRegion = ''
-const plus = control('New group',()=>chats.start(plus))
+const available = (machine:Machine) => !down.has(machineId(machine))
+const plus = control('New',()=>{
+  const panel = popup(plus)
+  panel.classList.add('new-menu')
+  const agent = button('New agent',async ()=>{
+    const { newAgent } = await import('./forms')
+    if (!panel.isConnected) return
+    newAgent(panel,machines,available,async (machine,profile)=>{
+      await loadMachine(machine)
+      const bot = findAgent(machineId(machine)+':'+profile)
+      if (!bot) throw Error('Agent created. Could not load the chat.')
+      search.value = ''
+      search.dispatchEvent(new Event('input'))
+      openChat(bot)
+      rows.get(bot.key)?.scrollIntoView?.({block:'nearest'})
+    })
+  })
+  panel.append(agent,button('New group',()=>{
+    panel.hidePopover()
+    chats.start(plus,available)
+  }))
+  agent.focus()
+})
 searchRow.append(icon('Search'), search, plus)
 const footer = el('footer','row')
 footer.append(el('span','','Rudraksh'), control('Settings', async () => {
@@ -121,7 +144,7 @@ app.append(sidebar,stage)
 
 function icon(name: string) {
   const paths: Record<string,string> = {
-    'New group':'M12 4v16M4 12h16',
+    New:'M12 4v16M4 12h16',
     Search:'M17 17l5 5 M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
     Settings:'M10 2h4l.6 2.5 2 .95 2.4-.8 2 3.5-1.8 2v3.7l1.8 2-2 3.5-2.4-.8-2 .95L14 22h-4l-.6-2.5-2-.95-2.4.8-2-3.5 1.8-2v-3.7L3 8.15l2-3.5 2.4.8 2-.95z M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
     'Attach image':'M20 11 11 20a6 6 0 0 1-8-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9',

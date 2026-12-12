@@ -74,7 +74,11 @@ export function popup(anchor: HTMLElement, above = false) {
   const panel = el('div','popup')
   panel.popover = 'auto'
   const rect = anchor.getBoundingClientRect()
-  if (above) {
+  const parent = anchor.closest?.('.popup, dialog') || document.body
+  if (above && parent.classList.contains?.('popup')) {
+    panel.style.top = '38px'
+    panel.style.left = Math.min(window.innerWidth-320,parent.getBoundingClientRect().right+6)+'px'
+  } else if (above) {
     panel.style.bottom = (window.innerHeight - rect.top + 6)+'px'
     panel.style.left = Math.max(8,Math.min(window.innerWidth-320,rect.left-80))+'px'
   } else {
@@ -87,11 +91,11 @@ export function popup(anchor: HTMLElement, above = false) {
   panel.onkeydown = event => {
     if (event.key === 'Escape') {
       event.preventDefault()
+      event.stopPropagation()
       panel.hidePopover()
       anchor.focus()
     }
   }
-  const parent = anchor.closest?.('dialog') || document.body
   parent.append(panel)
   panel.showPopover()
   return panel

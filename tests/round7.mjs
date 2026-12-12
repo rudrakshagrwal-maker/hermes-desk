@@ -43,9 +43,12 @@ await get('Stop').click()
 assert.ok(get('Send'))
 get('group-row').click()
 assert.equal(all('author').length,2)
+get('New').click()
 get('New group').click()
 const boxes = all('input').filter(n=>n.type==='checkbox')
 assert.equal(boxes.length,7)
+assert.equal(boxes[6].disabled,true)
+assert.deepEqual(boxes.map(box=>box.parent.children[1].src),all('contact').map(row=>row.firstChild.src))
 for (const i of [1,3]) {
   boxes[i].checked = true
   boxes[i].onchange()

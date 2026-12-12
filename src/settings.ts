@@ -1,4 +1,4 @@
-import { machineDialog, newAgent, renderConnections } from './forms'
+import { machineDialog, renderConnections } from './forms'
 import { createAssignment, occurrences, repeatFields, routineEditor } from './routines'
 import { conflict, identityKey, routines, type Agent } from './main'
 import { time } from './messages'
@@ -215,10 +215,6 @@ export function settings(machines: Machine[], agents: Agent[], loadMachine: (mac
     body.replaceChildren(target)
     if (view === 'Preferences') void renderSettings(target, machines)
     if (view === 'Agents') {
-      target.append(button('New agent', () => newAgent(machines, machines[0], async () => {
-        await Promise.all(machines.map(loadMachine))
-        render(view)
-      })))
       for (const agent of agents) {
         const row = el('div', 'row agent-row')
         const name = input('Name',agent.title), title = input('Title',agent.description)

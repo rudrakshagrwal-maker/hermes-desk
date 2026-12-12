@@ -113,12 +113,12 @@ export function groupChats(agents:Agent[], nav:HTMLElement, titlebar:HTMLElement
     save(room)
     return room
   }
-  function start(anchor:HTMLElement) {
+  function start(anchor:HTMLElement, available:(machine:Agent["machine"])=>boolean) {
     const panel = popup(anchor)
     const label = input('Group name (optional)')
     const chosen = new Set<Agent>()
     const submit = button('Start',()=>{
-      if (chosen.size < 2) return
+      if (chosen.size < 2 || [...chosen].some(bot=>!available(bot.machine))) return
       panel.hidePopover()
       open(create(label.value.trim(),[...chosen]))
     },'primary')
@@ -127,11 +127,12 @@ export function groupChats(agents:Agent[], nav:HTMLElement, titlebar:HTMLElement
     for (const machine of ['Lappy','Hetzner Box','Mac mini']) {
       const bots = agents.filter(a=>machineLabel(a.machine) === machine)
       if (!bots.length) continue
-      list.append(el('h3','muted',machine))
+      list.append(el('h3','muted',machine+(available(bots[0].machine) ? '' : ' offline')))
       for (const bot of bots) {
         const row = el('label','row')
         const box = input()
         box.type = 'checkbox'
+        box.disabled = !available(bot.machine)
         box.onchange = ()=>{
           if (box.checked) chosen.add(bot)
           else chosen.delete(bot)

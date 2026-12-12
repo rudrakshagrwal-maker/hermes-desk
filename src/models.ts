@@ -112,6 +112,8 @@ export function modelPicker(profile = 'default', saved = '') {
   async function load(machine: Machine) {
     const ticket = ++version
     menu.disabled = true
+    current = undefined
+    menu.textContent = 'Loading...'
     menu.value = menu.title = ''
     const data = record(await rest(machine,'/api/model/options',profile).catch(error => {
       if (ticket === version) menu.title = errorText(error)

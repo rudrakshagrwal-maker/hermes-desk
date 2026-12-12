@@ -79,6 +79,7 @@ const demoProfiles = [
   ui_meta: {'hermes-desk': {company}},
   canonical_session:{id:name,preview,last_active:Date.now()/1000-i*820}
 }))
+const added = new Map<string,Data>()
 const demoMessages = [
   {role:'user',content:'What needs my attention this morning?'},
   {role:'assistant',content:'Two items are due today.\n\n- **EcoValley** needs a delivery date from the supplier.\n- **SAFURE** has three customer replies ready for review.',duration:21,tool_calls:[{name:'Read delivery schedule'},{name:'Check pending replies'}]},
@@ -87,6 +88,9 @@ const demoMessages = [
 ]
 function fixture(action: string, params: Data, machine: Machine): Promise<Data> {
   let result: Data
+  const base = machineLabel(machine) === 'Mac mini' ? demoProfiles.slice(6) : machine.ssh ? demoProfiles.slice(3,6) : demoProfiles.slice(0,3)
+  const key = machineId(machine)+':'+str(params.name || params.profile)
+  const agent = added.get(key)
   switch (action) {
     case 'prompt.submit': {
       const session_id = str(params.session_id)
@@ -104,8 +108,20 @@ function fixture(action: string, params: Data, machine: Machine): Promise<Data> 
       runs.delete(str(params.session_id))
       result = {}
       break
-    case 'profiles.describe': result = {soul:'## Piper\n'}; break
-    case 'profiles.list': result = { profiles: machineLabel(machine) === 'Mac mini' ? demoProfiles.slice(6) : machine.ssh ? demoProfiles.slice(3,6) : demoProfiles.slice(0,3) }; break
+    case 'profiles.create':
+      if (agent || base.some(p=>p.name===params.name)) return Promise.reject(Error('Profile already exists.'))
+      added.set(key,{...params,machine:machineId(machine)})
+      result = {name:params.name}
+      break
+    case 'profiles.configure':
+      if (agent) Object.assign(agent,params)
+      result = {}
+      break
+    case 'profiles.describe': result = agent || {soul:'## Piper\n'}; break
+    case 'profiles.list': {
+      result = {profiles:[...base,...[...added.values()].filter(p=>p.machine===machineId(machine))]}
+      break
+    }
     case 'session.resume': result = {execution_generation:1,session_id:params.session_id,stored_session_id:params.session_id,
       messages:params.profile === 'default' ? demoMessages : [{role:'assistant',duration:5,content:demoProfiles.find(p=>p.name===params.profile)?.canonical_session.preview}]}; break
     case 'approval.pending': result = params.profile === 'default' && !machine.ssh ? { approvals: [{ request_id: 'preview-approval', command: 'Send this follow-up to the supplier?', session_id: 'default' }] } : {}; break
@@ -115,7 +131,7 @@ function fixture(action: string, params: Data, machine: Machine): Promise<Data> 
     case '/api/env': result = { ANTHROPIC_API_KEY: { is_set: true, provider: 'anthropic' } }; break
     case '/api/cron/jobs': result = { jobs: [{ id: 'sample-routine', name: 'Morning brief', enabled: true, schedule_display: '08:30 daily', next_run_at: new Date().toISOString() }] }; break
     case '/api/config': result = { model: { default: 'claude-haiku', provider: 'anthropic' }, agent: { max_turns: 40 }, stt: { enabled: true }, browser: {}, mcp_servers: {} }; break
-    case '/api/model/options': result = {model:'claude-haiku',provider:'anthropic',providers:[
+    case '/api/model/options': result = {model:agent?.model || 'claude-haiku',provider:agent?.provider || 'anthropic',providers:[
       {provider:'anthropic', models:[{id:'claude-haiku',label:'Haiku'}, {id:'claude-sonnet',label:'Sonnet'}]},
       {provider:'Claude subscription',models:['Claude Sonnet','Claude Opus']},
       {provider:'Ollama Cloud',models:['qwen3','gemma3']},
