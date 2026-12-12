@@ -1,9 +1,10 @@
-import { answerClarification, list, machineId, machineLabel, number, onGateway, startPaintings, preview, record, rest, rpc, str, type Data, type Machine } from './engine'
+import { answerClarification, list, localMachineLabel, machineId, machineLabel, machineLabels, machineStorage, number, onGateway, startPaintings, preview, record, rest, rpc, str, type Data, type Machine } from './engine'
 import { groupChats } from './groups'
 import { modelPicker } from './models'
 import { button, dot, el, errorText, field, input, orb, picker } from './ui'
 import { recordVoice } from './voice'
 import './style.css'
+import { composerShortcuts, isMac, sendsComposer } from './platform'
 import { measure, offline, outcome, providerError, sessionDelta, status, stuck, toolCall, usage, type Alarm, type Health, type Turn } from './health'
 import { animate } from './wave'
 
@@ -21,11 +22,13 @@ interface Thread {
 }
 const app = document.querySelector<HTMLElement>('#app')!
 const sidebar = el('aside', 'sidebar')
+if (isMac) app.dataset.platform = 'mac'
 const machines: Machine[] = [{}]
-if (preview) machines.push({ ssh: 'demo@preview' },{ ssh:'demo@mac-mini' })
-else for (const key of ['desk.ssh','desk.mac']) {
-  const ssh = localStorage.getItem(key)
-  if (ssh) machines.push({ ssh, identity: localStorage.getItem(key+'Identity') || undefined })
+for (const label of machineLabels) {
+  if (label === localMachineLabel) continue
+  const key = machineStorage[label]
+  const ssh = preview ? { Lappy: 'demo@lappy', 'Hetzner Box': 'demo@preview', 'Mac mini': 'demo@mac-mini' }[label] : localStorage.getItem(key)
+  if (ssh) machines.push({ ssh, label, identity: preview ? undefined : localStorage.getItem(key+'Identity') || undefined })
 }
 const agents: Agent[] = []
 const threads = new Map<string, Thread>()
@@ -74,7 +77,7 @@ export function conflict(name: string, except?: Agent) {
 }
 const roster = el('nav')
 const groups = new Map<string, { group: HTMLElement; offline: HTMLElement }>()
-for (const name of ['Lappy','Hetzner Box','Mac mini']) {
+for (const name of machineLabels) {
   const group = el('section','machine')
   const offline = el('p','muted','Not connected')
   offline.hidden = machines.some(m => machineLabel(m) === name)
@@ -779,10 +782,11 @@ function openChat(agent: Agent) {
       status.textContent = ''
       event.preventDefault()
     }
-    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+    if (!sendsComposer(event)) return
     event.preventDefault()
     if (!agent.working) send.click()
   })
+  send.setAttribute('aria-keyshortcuts', composerShortcuts)
   composeRow.append(attach,filePicker,model.menu,
     picker('Effort', [['low','Low'],['medium','Med'],['high','High']], state.effort || 'medium', next => { state.effort = next }),
     voice,send)
@@ -904,9 +908,12 @@ export function handleFrame(machine: string, frame: Data) {
 
 onGateway(handleFrame).then(async () => {
   if (preview) {
-    for (const machine of machines) await loadMachine(machine)
+    const previewMachine = (label: typeof machineLabels[number]) => machines.find(m => machineLabel(m) === label)!
+    for (const label of machineLabels) await loadMachine(previewMachine(label))
     const now = Date.now()
-    const working = findAgent('local:eco')!, stuck = findAgent('demo@preview:tess')!
+    const lappy = machineId(previewMachine('Lappy'))
+    const box = machineId(previewMachine('Hetzner Box'))
+    const working = findAgent(lappy+':eco')!, stuck = findAgent(box+':tess')!
     begin(working,now-120000).last = now
     begin(stuck,now-720000)
     refresh(working)
@@ -915,12 +922,12 @@ onGateway(handleFrame).then(async () => {
     for (let i=0;i<5;i++) {
       const result = toolCall(sample,'browser',{})
       sample.calls = result.calls
-      raise(findAgent('local:piper')!,result.alarm)
+      raise(findAgent(lappy+':piper')!,result.alarm)
     }
-    const stock = findAgent('demo@preview:livestock')!
+    const stock = findAgent(box+':livestock')!
     ended(stock,stock.last)
-    routines(findAgent('demo@preview:brief')!,[{next_run_at:new Date(now-86400000).setHours(8,30,0,0)}])
-    connection(machineId(machines[2]),false,now-31000)
+    routines(findAgent(box+':brief')!,[{next_run_at:new Date(now-86400000).setHours(8,30,0,0)}])
+    connection(machineId(previewMachine('Mac mini')),false,now-31000)
   } else for (const machine of machines) void loadMachine(machine)
 }).catch(error => body.replaceChildren(el('p','muted',errorText(error))))
 

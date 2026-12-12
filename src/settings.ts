@@ -2,7 +2,7 @@ import { machineDialog, newAgent, renderConnections } from './forms'
 import { createAssignment, occurrences, repeatFields, routineEditor } from './routines'
 import { conflict, identityKey, routines, type Agent } from './main'
 import { time } from './messages'
-import { list, rpc, machineLabel, preview, rest, record, str, type Data, type Machine } from './engine'
+import { list, rpc, machineLabel, machineStorage, preview, rest, record, str, type Data, type Machine } from './engine'
 import { button, dialog, el, errorText, field, input, picker } from './ui'
 import { saveVoice, voiceChoice } from './voice'
 
@@ -282,10 +282,10 @@ export function settings(machines: Machine[], agents: Agent[], loadMachine: (mac
       const index = machines.findIndex(m => machineLabel(m) === machineLabel(machine))
       if (index < 0) machines.push(machine)
       else machines[index] = machine
-      if (!preview) for (const m of machines.slice(1)) {
-        const key = machineLabel(m) === 'Mac mini' ? 'desk.mac' : 'desk.ssh'
-        localStorage.setItem(key, m.ssh!)
-        localStorage.setItem(key+'Identity', m.identity || '')
+      if (!preview && machine.ssh) {
+        const key = machineStorage[machineLabel(machine)]
+        localStorage.setItem(key, machine.ssh)
+        localStorage.setItem(key+'Identity', machine.identity || '')
       }
       void loadMachine(machine)
       render('Connections')

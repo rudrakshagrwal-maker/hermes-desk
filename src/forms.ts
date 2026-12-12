@@ -1,26 +1,30 @@
 import { conflict } from './main'
 import { modelPicker } from './models'
-import { machineId, machineLabel, list, record, rest, rpc, str, type Data, type Machine } from './engine'
+import { localMachineLabel, machineId, machineLabel, machineLabels, list, record, rest, rpc, str, type Data, type Machine } from './engine'
 import { button, dialog, dot, el, errorText, field, input, picker } from './ui'
 import { createAssignment, repeatFields } from './routines'
 
 export function machineDialog(connected: (machine: Machine) => void) {
   const address = input('user@host')
   const identity = input('Use OpenSSH defaults')
+  const remoteLabels = machineLabels.filter(name => name !== localMachineLabel)
+  const destination = picker('Computer', remoteLabels.map(name => [name,name]), '', () => {})
   const hint = el('p', 'muted', 'Use the SSH address from your saved Hermes connection. The host must already be trusted by OpenSSH.')
   const save = button('Connect', async () => {
     save.disabled = true
     try {
       const ssh = address.value.trim()
       if (!ssh) return
-      const machine = { ssh, identity: identity.value.trim() || undefined }
+      const label = remoteLabels.find(name => name === destination.value)
+      if (!label) { hint.textContent = 'Choose which computer to connect.'; return }
+      const machine = { ssh, label, identity: identity.value.trim() || undefined }
       await rpc(machine, 'profiles.list', { include_sessions: false })
       connected(machine)
       root.close()
     } catch (error) { hint.textContent = errorText(error) }
     finally { save.disabled = false }
   }, 'primary')
-  const root = dialog('Connect a computer', [field('SSH address', address), field('Key filename in .ssh (optional)', identity), hint, save])
+  const root = dialog('Connect a computer', [field('Computer', destination), field('SSH address', address), field('Key filename in .ssh (optional)', identity), hint, save])
 }
 
 export function newAgent(machines: Machine[], initial: Machine, done: () => void) {
