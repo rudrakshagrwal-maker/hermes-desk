@@ -1,0 +1,6 @@
+{
+  "app": {
+    "windows": [{ "label": "main", "title": "Hermes Desk", "width": 1360, "height": 900, "minWidth": 780, "minHeight": 560, "decorations": true, "titleBarStyle": "Overlay", "hiddenTitle": true }]
+  },
+  "bundle": { "targets": ["dmg"], "icon": ["icons/128x128.png", "icons/icon.png"] }
+}

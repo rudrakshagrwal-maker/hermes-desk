@@ -9,8 +9,17 @@ export const list = (value: unknown): Data[] => Array.isArray(value) ? value.map
 export const str = (value: unknown, fallback = '') => typeof value === 'string' ? value : fallback
 export const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : 0
 export const machineId = (machine: Machine) => machine.ssh || 'local'
-export const machineLabel = ({ssh}: Machine) => !ssh ? 'Lappy'
-  : /(?:^|[.-])mac(?:[-_.]?mini)?(?:[.\d_-]|$)/i.test(ssh.split('@').pop()!) ? 'Mac mini' : 'Hetzner Box'
+export const isMac = typeof navigator !== 'undefined' && /\bMac(?:intosh| OS)/.test(navigator.userAgent)
+// The local machine is the one with no SSH, named by its OS: "Mac mini" on macOS, "Lappy" on Windows.
+export const localLabel = (mac = isMac) => mac ? 'Mac mini' : 'Lappy'
+export const machineLabel = ({ssh}: Machine, mac = isMac) => {
+  if (!ssh) return localLabel(mac)
+  const host = ssh.split('@').pop()!
+  return /(?:^|[.-])mac(?:[-_.]?mini)?(?:[.\d_-]|$)/i.test(host) ? 'Mac mini'
+    : /(?:^|[.-])(?:lappy|laptop)(?:[.\d_-]|$)/i.test(host) ? 'Lappy' : 'Hetzner Box'
+}
+/** Saved-connection key per remote section. */
+export const machineKey = (machine: Machine) => ({ 'Mac mini': 'desk.mac', Lappy: 'desk.lappy' } as Record<string,string>)[machineLabel(machine)] ?? 'desk.ssh'
 export const preview = import.meta.env.DEV && !('__TAURI_INTERNALS__' in window) && new URLSearchParams(location.search).get('preview') === '1'
 
 export function startPaintings() {

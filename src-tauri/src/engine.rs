@@ -68,16 +68,60 @@ impl Machine {
         if let Some(target) = &self.ssh {
             let mut cmd = ssh(self.identity.as_deref());
             // Only fixed, application-owned argv is passed to the remote shell.
-            let remote = format!("PATH=\"$HOME/.local/bin:$PATH\" hermes {}", args.join(" "));
+            let remote = format!(
+                "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:$PATH\" hermes {}",
+                args.join(" ")
+            );
             cmd.arg("--").arg(target).arg(remote);
             cmd
         } else {
-            let mut cmd = Command::new("hermes");
+            let mut cmd = Command::new(hermes_program());
             cmd.args(args);
             silent(&mut cmd);
             cmd
         }
     }
+}
+
+/// The local Hermes CLI. Windows resolves `hermes` through PATH as before. Apps opened
+/// from Finder get a minimal PATH, so macOS also tries the usual install folders.
+fn hermes_program() -> std::ffi::OsString {
+    #[cfg(target_os = "macos")]
+    if let Some(found) = find_hermes(
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    ) {
+        return found.into_os_string();
+    }
+    "hermes".into()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn find_hermes(
+    path: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+    let mut dirs: Vec<PathBuf> = path.map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
+    if let Some(home) = home {
+        dirs.push(Path::new(home).join(".local").join("bin"));
+    }
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs.into_iter()
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("hermes"))
+        .find(|candidate| executable(candidate))
+}
+
+#[cfg(all(unix, any(target_os = "macos", test)))]
+fn executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(all(not(unix), test))]
+fn executable(path: &std::path::Path) -> bool {
+    path.is_file()
 }
 
 fn silent(cmd: &mut Command) {
@@ -766,6 +810,27 @@ mod tests {
         assert!(!scoped_route("GET", "/api/env/reveal"));
         assert!(!scoped_route("GET", "/api/sessions/%2e%2e/messages"));
         assert!(scoped_route("GET", "/api/sessions/run_1/messages"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_hermes_on_path_then_local_bin() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("hermes-desk-find-{}", std::process::id()));
+        let bin = root.join("bin");
+        let local = root.join(".local").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        let cli = local.join("hermes");
+        std::fs::write(&cli, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // An empty PATH folder falls through to ~/.local/bin; relative PATH entries are ignored.
+        let path = std::env::join_paths([bin.as_os_str(), "relative".as_ref()]).unwrap();
+        assert_eq!(find_hermes(Some(&path), Some(root.as_os_str())), Some(cli.clone()));
+        // A non-executable file on PATH is skipped.
+        std::fs::write(bin.join("hermes"), "").unwrap();
+        assert_eq!(find_hermes(Some(&path), Some(root.as_os_str())), Some(cli));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

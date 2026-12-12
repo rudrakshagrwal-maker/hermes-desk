@@ -9,7 +9,7 @@ fn next_painting(previous: Option<String>) -> Option<(String, String)> {
     use std::{fs, path::PathBuf};
 
     // Only directory entries supply paths. The renderer can only exclude a name.
-    let mut dir = PathBuf::from(std::env::var_os("APPDATA")?);
+    let mut dir = app_data()?;
     if !dir.is_absolute()
         || previous
             .as_ref()
@@ -42,6 +42,20 @@ fn next_painting(previous: Option<String>) -> Option<(String, String)> {
             .starts_with(&[0xff, 0xd8, 0xff])
             .then(|| (name, STANDARD.encode(bytes)))
     })
+}
+
+/// Per-user application data: %APPDATA% on Windows, ~/Library/Application Support on macOS.
+#[cfg(target_os = "macos")]
+fn app_data() -> Option<std::path::PathBuf> {
+    let mut dir = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    dir.push("Library");
+    dir.push("Application Support");
+    Some(dir)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn app_data() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("APPDATA")?))
 }
 
 fn main() {
