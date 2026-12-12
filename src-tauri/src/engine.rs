@@ -453,7 +453,7 @@ pub async fn rpc(
     timeout(Duration::from_secs(deadline), reply)
         .await
         .map_err(|_| "The request timed out.")?
-        .map_err(|_| "Gateway disconnected before the result arrived.".into())?
+        .map_err(|_| "Gateway disconnected before the result arrived.".to_string())?
 }
 
 #[tauri::command]
@@ -483,7 +483,7 @@ pub async fn answer_clarification(
     timeout(Duration::from_secs(8), receive)
         .await
         .map_err(|_| "The answer timed out.")?
-        .map_err(|_| "Gateway disconnected before the answer was sent.".into())?
+        .map_err(|_| "Gateway disconnected before the answer was sent.".to_string())?
 }
 
 fn scoped_route(method: &str, path: &str) -> bool {
