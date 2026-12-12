@@ -1,4 +1,4 @@
-import { answerClarification, list, machineId, machineLabel, number, onGateway, startPaintings, preview, record, rest, rpc, str, type Data, type Machine } from './engine'
+import { answerClarification, isMac, list, machineId, machineLabel, number, onGateway, startPaintings, preview, record, rest, rpc, str, type Data, type Machine } from './engine'
 import { groupChats } from './groups'
 import { modelPicker } from './models'
 import { button, dot, el, errorText, field, input, orb, picker } from './ui'
@@ -20,10 +20,12 @@ interface Thread {
   started?: number; partial?: string; steps?: Data[]
 }
 const app = document.querySelector<HTMLElement>('#app')!
+// macOS keeps its native window buttons over the top-left corner; CSS leaves room for them.
+if (isMac) document.documentElement.dataset.platform = 'mac'
 const sidebar = el('aside', 'sidebar')
 const machines: Machine[] = [{}]
 if (preview) machines.push({ ssh: 'demo@preview' },{ ssh:'demo@mac-mini' })
-else for (const key of ['desk.ssh','desk.mac']) {
+else for (const key of ['desk.ssh','desk.mac','desk.lappy']) {
   const ssh = localStorage.getItem(key)
   if (ssh) machines.push({ ssh, identity: localStorage.getItem(key+'Identity') || undefined })
 }

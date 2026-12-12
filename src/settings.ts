@@ -2,7 +2,7 @@ import { machineDialog, newAgent, renderConnections } from './forms'
 import { createAssignment, occurrences, repeatFields, routineEditor } from './routines'
 import { conflict, identityKey, routines, type Agent } from './main'
 import { time } from './messages'
-import { list, rpc, machineLabel, preview, rest, record, str, type Data, type Machine } from './engine'
+import { list, rpc, machineLabel, machineKey, preview, rest, record, str, type Data, type Machine } from './engine'
 import { button, dialog, el, errorText, field, input, picker } from './ui'
 import { saveVoice, voiceChoice } from './voice'
 
@@ -279,11 +279,12 @@ export function settings(machines: Machine[], agents: Agent[], loadMachine: (mac
   render('Preferences')
   function connectComputer() {
     machineDialog(machine => {
-      const index = machines.findIndex(m => machineLabel(m) === machineLabel(machine))
+      // The local machine (no SSH) is never replaced by a remote one with the same section name.
+      const index = machines.findIndex(m => !!m.ssh && machineLabel(m) === machineLabel(machine))
       if (index < 0) machines.push(machine)
       else machines[index] = machine
       if (!preview) for (const m of machines.slice(1)) {
-        const key = machineLabel(m) === 'Mac mini' ? 'desk.mac' : 'desk.ssh'
+        const key = machineKey(m)
         localStorage.setItem(key, m.ssh!)
         localStorage.setItem(key+'Identity', m.identity || '')
       }

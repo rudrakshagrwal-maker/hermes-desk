@@ -1,6 +1,6 @@
 :root {
   color-scheme: dark;
-  font: 13px/1.45 "Segoe UI", system-ui, sans-serif;
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   background: linear-gradient(rgb(8 8 8 / 35%) 0 100%), var(--painting, linear-gradient(135deg, #303237, #18191b 65%, #232224)) center/cover;
   color: #eee;
   --line: rgb(255 255 255 / 8%);
@@ -36,6 +36,7 @@ main {
 }
 .search,.titlebar { height:38px; flex:none; padding-inline:16px 5px }
 .search { color:var(--muted); padding-right:10px }
+[data-platform=mac] .search { padding-left:72px }
 .search input,.composer textarea { border:0; padding:0; background:none; outline-offset:2px }
 .icon { display:block; width:17px; height:17px; flex:none; pointer-events:none }
 svg { fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round }
@@ -91,7 +92,7 @@ details[open] summary:after { transform:rotate(90deg) }
 .prose :is(ul,ol) { margin:0; padding-left:26px }
 li + li { margin-top:8px }
 li::marker { color:var(--muted) }
-pre,code { font:14px/1.5 "JetBrains Mono",monospace; background:#212121; padding:2px 4px; border-radius:4px }
+pre,code { font:14px/1.5 "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace; background:#212121; padding:2px 4px; border-radius:4px }
 pre { padding:12px; overflow:auto; margin:0 }
 table { border-collapse:collapse; text-align:left }
 td,th { border:1px solid var(--line); padding:6px 10px }
