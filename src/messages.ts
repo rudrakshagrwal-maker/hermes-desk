@@ -1,5 +1,5 @@
 import { list, str, number, record, type Data } from './engine'
-import { el } from './ui'
+import { el, orb } from './ui'
 export function time(seconds: number) { return new Date(seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
 export function content(value: Data) {
   return str(value.content) || str(value.text) || list(value.content).map(part => str(part.text)).filter(Boolean).join('\n')
@@ -60,6 +60,13 @@ export function messageLine(value: Data) {
   if (value.role === 'user') return el('article','user',content(value))
   if (value.display_kind === 'failed_turn') return el('article','muted','Hermes could not process this message.')
   const row = el('article')
+  if (value.note) return el('article','muted',content(value))
+  if (value.author) {
+    const author = el('strong','row author')
+    author.append(orb(str(value.company)),el('span','',str(value.name)))
+    row.append(author,markdown(content(value)))
+    return row
+  }
   const duration = number(value.duration ?? value.duration_s ?? record(value.display_metadata).duration_s)
   const details = el('details','worked')
   details.append(el('summary','',duration ? 'Worked for '+Math.round(duration)+'s' : 'Work details'))

@@ -18,11 +18,13 @@ registerHooks({
 
 class Element {
   constructor(tag) {
-    this.localName=tag;this.className='';this.children=[];this.dataset={};this.value='';this.scrollHeight=0;this.clientHeight=0;this.scrollTop=0
+    this.style={};this.localName=tag;this.className='';this.children=[];this.dataset={};this.value='';this.scrollHeight=0;this.clientHeight=0;this.scrollTop=0
     this.classList={toggle:()=>{},add:()=>{}}
   }
   addEventListener(key,cb){this['on'+key]=cb;if(key==='click')this.click=cb}
   dispatchEvent(event){this['on'+event.type]?.(event)}
+  showPopover(){this.open=true}
+  hidePopover(){this.open=false;this.ontoggle?.({newState:'closed'})}
   showModal(){this.open=true}
   close(){this.open=false;this.onclose()}
   focus(){}
@@ -48,7 +50,7 @@ class Element {
 }
 const root=new Element('body')
 global.document={createElement:t=>new Element(t),querySelector:()=>root,body:root}
-global.localStorage={getItem:()=>null}
+global.localStorage={getItem:key=>localStorage[key]??null,setItem:(key,value)=>localStorage[key]=value}
 global.location={search:'?preview=1'}
 global.window=global
 global.Option=class extends Element{constructor(text,value){super('option');this.value=value;this.text=text}}
@@ -69,17 +71,17 @@ assert.deepEqual(groups.map(g=>g.querySelectorAll('button').length),[3,2,0])
 assert.deepEqual(all('Not connected').map(p=>p.hidden),[true,true,false])
 const url = name => '/orbs/orb-'+name+'.webp'
 assert.deepEqual(all('contact').map(row=>row.firstChild.src),['ea','safure','ecovalley','safure','a2z'].map(url))
-for(const area of ['brand','header','approval']) assert.equal([...get(area).walk()].find(n=>n.localName==='img').src,url('ea'))
-assert.equal(get('header').childElementCount,2)
+for(const area of ['header','approval']) assert.equal([...get(area).walk()].find(n=>n.localName==='img').src,url('ea'))
+assert.equal(get('header').childElementCount,3)
 for(const region of ['header','search']) assert.equal(get(region).dataset.tauriDragRegion,'')
 assert.equal(all('user').length,2)
 assert.equal(all('approval').length,1)
-assert.equal(all('select').length,2)
-assert.equal(all('optgroup').length,2)
+assert.equal(all('select').length,1)
+assert.equal(get('model').textContent,'Haiku')
 assert.equal(all('li').length,2)
 assert.ok(get('Worked for 21s'))
 const first=get('contact'), marker=first.children[4]
-assert.equal(marker.hidden,false)
+assert.equal(marker.hidden,true)
 await get('Deny').click();await wait(20)
 assert.equal(marker.hidden,true);assert.equal(all('approval').length,0)
 get('textarea').value='Hello'

@@ -69,3 +69,30 @@ export const dot = (status: string) => {
 
 export const errorText = (error: unknown) => typeof error === 'string' ? error :
   error instanceof Error ? error.message : 'Hermes could not complete the request.'
+
+export function popup(anchor: HTMLElement, above = false) {
+  const panel = el('div','popup')
+  panel.popover = 'auto'
+  const rect = anchor.getBoundingClientRect()
+  if (above) {
+    panel.style.bottom = (window.innerHeight - rect.top + 6)+'px'
+    panel.style.left = Math.max(8,Math.min(window.innerWidth-320,rect.left-80))+'px'
+  } else {
+    panel.style.top = rect.bottom+'px'
+    panel.style.left = '10px'
+  }
+  panel.ontoggle = event => {
+    if ((event as ToggleEvent).newState === 'closed') panel.remove()
+  }
+  panel.onkeydown = event => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      panel.hidePopover()
+      anchor.focus()
+    }
+  }
+  const parent = anchor.closest?.('dialog') || document.body
+  parent.append(panel)
+  panel.showPopover()
+  return panel
+}

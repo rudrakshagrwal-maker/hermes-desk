@@ -1,3 +1,4 @@
+import { conflict } from './main'
 import { modelPicker } from './models'
 import { machineId, machineLabel, list, record, rest, rpc, str, type Data, type Machine } from './engine'
 import { button, dialog, dot, el, errorText, field, input, picker } from './ui'
@@ -34,6 +35,7 @@ export function newAgent(machines: Machine[], initial: Machine, done: () => void
   const status = el('p', 'muted')
   const create = button('Create agent', async () => {
     const display = name.value.trim()
+    if (!created && conflict(display)) { status.textContent = conflict(display); return }
     const slug = display.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
     if (!slug || !job.value.trim()) { status.textContent = 'Enter a name and a job.'; return }
     create.disabled = true
@@ -42,7 +44,7 @@ export function newAgent(machines: Machine[], initial: Machine, done: () => void
       if (!created) {
         const result = await rpc(machine, 'profiles.create', {
           name: slug, clone_from: 'default', share_auth: true, description: job.value.trim(),
-          soul: '# ' + display + '\n\nYour job: ' + job.value.trim() + '\n',
+          soul: '## ' + display + '\n\nYour job: ' + job.value.trim() + '\n',
           ...model.selected()
         })
         created = str(result.name, slug)

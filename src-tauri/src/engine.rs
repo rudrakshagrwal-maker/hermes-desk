@@ -408,6 +408,7 @@ pub async fn rpc(
 ) -> Reply {
     let allowed = [
         "profiles.list",
+        "profiles.describe",
         "profiles.create",
         "profiles.configure",
         "runtime.describe",

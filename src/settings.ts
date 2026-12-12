@@ -1,8 +1,8 @@
 import { machineDialog, newAgent, renderConnections } from './forms'
 import { createAssignment, occurrences, repeatFields, routineEditor } from './routines'
-import type { Agent } from './main'
-import { content, time } from './messages'
-import { list, rpc, machineId, machineLabel, preview, rest, record, str, type Data, type Machine } from './engine'
+import { conflict, identityKey, type Agent } from './main'
+import { time } from './messages'
+import { list, rpc, machineLabel, preview, rest, record, str, type Data, type Machine } from './engine'
 import { button, dialog, el, errorText, field, input, picker } from './ui'
 import { saveVoice, voiceChoice } from './voice'
 
@@ -199,11 +199,11 @@ async function renderSettings(body: HTMLElement, machines: Machine[]) {
   }
   await load()
 }
-interface Room { machine: Machine; id: string; name: string }
 
-export function settings(machines: Machine[], agents: Agent[], loadMachine: (machine: Machine) => Promise<void>) {
+
+export function settings(machines: Machine[], agents: Agent[], loadMachine: (machine: Machine) => Promise<void>, update: (agent: Agent) => void) {
   const body = el('div', 'settings-body')
-  const views = ['Preferences', 'Agents', 'Connections', 'Routines', 'Kanban', 'Rooms']
+  const views = ['Preferences', 'Agents', 'Connections', 'Routines', 'Kanban']
   const nav = el('div','row')
   const root = dialog('Settings', [nav, body])
   root.classList.add('preferences')
@@ -221,8 +221,33 @@ export function settings(machines: Machine[], agents: Agent[], loadMachine: (mac
       })))
       for (const agent of agents) {
         const row = el('div', 'row agent-row')
-        row.append(el('strong','',agent.title), el('small','',machineLabel(agent.machine)), button('Assign', () => assignmentDialog(agent)))
-        target.append(row)
+        const name = input('Name',agent.title), title = input('Title',agent.description)
+        const error = el('small')
+        const save = button('Save',async () => {
+          const display = name.value.trim(), description = title.value.trim()
+          error.textContent = conflict(display,agent)
+          if (error.textContent || !display || !description) {
+            error.textContent ||= 'Enter a name and title.'
+            return
+          }
+          row.inert = true
+          try {
+            const local = preview || !agent.hasDescription
+            if (!local && description !== agent.description) {
+              const result = await rpc(agent.machine,'profiles.configure',{name:agent.profile,description})
+              if (result.ok === false) throw Error(str(result.error,'Could not save title.'))
+            }
+            if (conflict(display,agent)) throw Error(conflict(display,agent))
+            localStorage.setItem(identityKey(agent.key),JSON.stringify({name:display,title:local ? description : undefined}))
+            agent.title = display
+            agent.description = description
+            update(agent)
+            error.textContent = 'Saved'
+          } catch (e) { error.textContent = errorText(e) }
+          finally { row.inert = false }
+        })
+        row.append(field('Name',name),field('Title',title),el('small','',machineLabel(agent.machine)),save,button('Assign', () => assignmentDialog(agent)))
+        target.append(row,error)
       }
     }
     if (view === 'Connections') {
@@ -230,16 +255,9 @@ export function settings(machines: Machine[], agents: Agent[], loadMachine: (mac
       void renderConnections(target, machines, () => render('Preferences'))
     }
     if (view === 'Routines') void showCalendar(target)
-    if (view === 'Rooms') target.append(button('New room', showNewRoom))
-    if (view === 'Rooms' || view === 'Kanban') for (const machine of machines) {
+    if (view === 'Kanban') for (const machine of machines) {
       const report = (e: unknown) => target.append(el('small','',errorText(e)))
-      if (view === 'Rooms') void rpc(machine,'groups.list').then(result => {
-        for (const item of list(result.rooms)) {
-          const room = { machine, name: str(item.name), id: str(item.room_id) }
-          target.append(button(room.name, () => openRoom(room)))
-        }
-      }).catch(report)
-      else void rest(machine,'/api/plugins/kanban/board').then(result => {
+      void rest(machine,'/api/plugins/kanban/board').then(result => {
         target.append(el('h3','',machineLabel(machine)))
         for (const column of list(result.columns)) {
           target.append(el('strong','',str(column.name || column.title || column.id)))
@@ -287,78 +305,6 @@ export function settings(machines: Machine[], agents: Agent[], loadMachine: (mac
     }, 'primary')
     const root = dialog('Assign to ' + agent.title, [field('Task', text), repeat.root, status, assign])
   }
-
-  function showNewRoom() {
-    let machine = machines[0]
-    const name = input('Room name')
-    const members = el('fieldset')
-    const status = el('p', 'muted')
-    const refresh = () => {
-      members.replaceChildren(el('legend', '', 'Agents'))
-      for (const agent of agents.filter(agent => machineId(agent.machine) === machineId(machine))) {
-        const check = el('input')
-        check.type = 'checkbox'
-        check.value = agent.profile
-        members.append(field(agent.title, check))
-      }
-    }
-    const create = button('Create room', async () => {
-      const names = [...members.querySelectorAll<HTMLInputElement>('input:checked')].map(item => item.value)
-      if (names.length < 2 || !name.value.trim()) { status.textContent = 'Name the room and pick at least two agents.'; return }
-      create.disabled = true
-      try {
-        const id = crypto.randomUUID()
-        const result = await rpc(machine, 'groups.create', { room_id: id, name: name.value.trim(),
-          members: names.map(profile => ({ profile, member_id: profile })) })
-        const room = { id: str(record(result.room).room_id, id), name: name.value.trim(), machine }
-
-        root.close()
-        openRoom(room)
-      } catch (error) { status.textContent = errorText(error) }
-      finally { create.disabled = false }
-    }, 'primary')
-    const choice = picker('Computer', machines.map(item => [machineId(item), machineLabel(item)]), machineId(machine), key => {
-      machine = machines.find(item => machineId(item) === key) || machines[0]; refresh()
-    })
-    refresh()
-    const root = dialog('New room', [field('Name', name), field('Computer', choice), members, status, create])
-  }
-
-  function openRoom(room: Room) {
-    const body = el('section','narrow')
-    const log = el('div', 'messages narrow')
-    const status = el('p', 'muted')
-    const text = el('textarea')
-    text.placeholder = 'Message ' + room.name
-    const read = async () => {
-      try {
-        const result = await rpc(room.machine, 'groups.log', { room_id: room.id, limit: 100 })
-        log.replaceChildren(...list(result.events).filter(event => str(event.kind).startsWith('message.')).map(event => {
-          const row = el('article', 'card')
-          row.append(el('strong', '', str(record(event.actor).display_name, str(event.kind) === 'message.user' ? 'You' : 'Agent')),
-            el('p', '', content(record(event.payload))))
-          return row
-        }))
-      } catch (error) { status.textContent = errorText(error) }
-    }
-
-    const send = button('Send', async () => {
-      if (!text.value.trim()) return
-      send.disabled = true
-      try {
-        await rpc(room.machine, 'groups.send', { room_id: room.id, event_id: crypto.randomUUID(), payload: { text: text.value.trim() } })
-        text.value = ''
-        void read()
-      } catch (error) { status.textContent = errorText(error) }
-      finally { send.disabled = false }
-    }, 'primary')
-    const composer = el('div', 'composer room-composer')
-    composer.append(text, send, status)
-    body.append(log, composer)
-    dialog(room.name, [body]).classList.add('preferences')
-    void read()
-  }
-
 
   async function getRoutines(agent: Agent) {
     const data: unknown = await rest(agent.machine, '/api/cron/jobs', agent.profile)

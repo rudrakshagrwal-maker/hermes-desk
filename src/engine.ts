@@ -72,7 +72,9 @@ const demoProfiles = [
   ['tess','Tess','safure','The listing checks are complete.'],
   ['livestock','A2Z Livestock','a2z','I updated the stock sheet.']
 ].map(([name,display_name,company,preview],i) => ({
-  name, display_name, ui_meta: {'hermes-desk': {company}},
+  name, display_name:name === 'piper' ? '' : display_name,
+  description:["Executive Assistant","SAFURE's Comment Replies","Supplier Follow-ups","SAFURE's Listing Watch","Stock and Dispatch"][i],
+  ui_meta: {'hermes-desk': {company}},
   canonical_session:{id:name,preview,last_active:Date.now()/1000-i*820}
 }))
 const demoMessages = [
@@ -100,12 +102,12 @@ function fixture(action: string, params: Data, machine: Machine): Promise<Data> 
       runs.delete(str(params.session_id))
       result = {}
       break
+    case 'profiles.describe': result = {soul:'## Piper\n'}; break
     case 'profiles.list': result = { profiles: machine.ssh ? demoProfiles.slice(3) : demoProfiles.slice(0,3) }; break
-    case 'session.resume': result = {execution_generation:1,session_id:params.profile,stored_session_id:params.profile,
+    case 'session.resume': result = {execution_generation:1,session_id:params.session_id,stored_session_id:params.session_id,
       messages:params.profile === 'default' ? demoMessages : [{role:'assistant',duration:5,content:demoProfiles.find(p=>p.name===params.profile)?.canonical_session.preview}]}; break
     case 'approval.pending': result = params.profile === 'default' && !machine.ssh ? { approvals: [{ request_id: 'preview-approval', command: 'Send this follow-up to the supplier?', session_id: 'default' }] } : {}; break
-    case 'groups.list': result = { rooms: machine.ssh ? [{ room_id: 'sample-room', name: 'Company leads' }] : [] }; break
-    case 'groups.log': result = { events: [] }; break
+    case 'session.create': result = {session_id:params.request_id,stored_session_id:params.request_id}; break
     case 'mcp.servers.status': result = { servers: [{ name: 'google-workspace', status: 'connected', tools: 14 }, { name: 'chrome-devtools', status: 'disabled', tools: 0 }] }; break
     case '/api/status': result = { gateway_running: true, gateway_platforms: { telegram: { state: 'connected' } } }; break
     case '/api/env': result = { ANTHROPIC_API_KEY: { is_set: true, provider: 'anthropic' } }; break
@@ -113,7 +115,10 @@ function fixture(action: string, params: Data, machine: Machine): Promise<Data> 
     case '/api/config': result = { model: { default: 'claude-haiku', provider: 'anthropic' }, agent: { max_turns: 40 }, stt: { enabled: true }, browser: {}, mcp_servers: {} }; break
     case '/api/model/options': result = {model:'claude-haiku',provider:'anthropic',providers:[
       {provider:'anthropic', models:[{id:'claude-haiku',label:'Haiku'}, {id:'claude-sonnet',label:'Sonnet'}]},
-      {slug:'deepseek',name:'DeepSeek', models:[{id:'deepseek-v4-pro',label:'DeepSeek V4 Pro'}]}
+      {provider:'Claude subscription',models:['Claude Sonnet','Claude Opus']},
+      {provider:'Ollama Cloud',models:['qwen3','gemma3']},
+      {provider:'OpenRouter',models:['deepseek/deepseek-v4-pro', ...['qwen','llama','gemma','mistral','phi','deepseek','gpt-oss','nemotron'].flatMap(name =>
+        [3,7,14,32,70].map(size => name+'-'+size+'b'))]}
     ]}; break
     case '/api/model/info': result = { model: 'claude-haiku', provider: 'anthropic' }; break
     default: result = {}
