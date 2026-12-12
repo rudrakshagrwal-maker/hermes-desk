@@ -7,8 +7,8 @@ const catalog = options({providers:[{slug:'deepseek',name:'DeepSeek',models:['v4
 assert.deepEqual(catalog,[{model:'v4',label:'v4',provider:'deepseek'}])
 
 root.onkeydown({key:'Escape'})
-assert.equal(all('contact').filter(row => !row.hidden).length,5)
-assert.deepEqual(all('machine').map(group => group.querySelectorAll('button').length),[3,2,0])
+assert.equal(all('contact').filter(row => !row.hidden).length,7)
+assert.deepEqual(all('machine').map(group => group.querySelectorAll('button').length),[3,3,1])
 const frame = (type,payload = {},generation = 2) => handleFrame('local',{method:'event',
   params:{type,session_id:'piper',profile:'piper',execution_generation:generation,payload}})
 frame('message.start')

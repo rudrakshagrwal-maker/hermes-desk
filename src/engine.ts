@@ -70,10 +70,12 @@ const demoProfiles = [
   ['piper','Piper','safure','I saved the replies for review.'],
   ['eco','EcoValley','ecovalley','Two deliveries are due today.'],
   ['tess','Tess','safure','The listing checks are complete.'],
-  ['livestock','A2Z Livestock','a2z','I updated the stock sheet.']
+  ['livestock','A2Z Livestock','a2z','OpenRouter rejected your API key'],
+  ['brief','Mira','none','The morning brief is due.'],
+  ['archive','Kit','none','Files are saved.']
 ].map(([name,display_name,company,preview],i) => ({
   name, display_name:name === 'piper' ? '' : display_name,
-  description:["Executive Assistant","SAFURE's Comment Replies","Supplier Follow-ups","SAFURE's Listing Watch","Stock and Dispatch"][i],
+  description:["Executive Assistant","SAFURE's Comment Replies","Supplier Follow-ups","SAFURE's Listing Watch","Stock and Dispatch","Morning Brief","File Archive"][i],
   ui_meta: {'hermes-desk': {company}},
   canonical_session:{id:name,preview,last_active:Date.now()/1000-i*820}
 }))
@@ -103,7 +105,7 @@ function fixture(action: string, params: Data, machine: Machine): Promise<Data> 
       result = {}
       break
     case 'profiles.describe': result = {soul:'## Piper\n'}; break
-    case 'profiles.list': result = { profiles: machine.ssh ? demoProfiles.slice(3) : demoProfiles.slice(0,3) }; break
+    case 'profiles.list': result = { profiles: machineLabel(machine) === 'Mac mini' ? demoProfiles.slice(6) : machine.ssh ? demoProfiles.slice(3,6) : demoProfiles.slice(0,3) }; break
     case 'session.resume': result = {execution_generation:1,session_id:params.session_id,stored_session_id:params.session_id,
       messages:params.profile === 'default' ? demoMessages : [{role:'assistant',duration:5,content:demoProfiles.find(p=>p.name===params.profile)?.canonical_session.preview}]}; break
     case 'approval.pending': result = params.profile === 'default' && !machine.ssh ? { approvals: [{ request_id: 'preview-approval', command: 'Send this follow-up to the supplier?', session_id: 'default' }] } : {}; break

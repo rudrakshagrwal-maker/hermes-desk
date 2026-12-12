@@ -4,14 +4,16 @@ import { modelPicker } from './models'
 import { button, dot, el, errorText, field, input, orb, picker } from './ui'
 import { recordVoice } from './voice'
 import './style.css'
+import { measure, offline, outcome, providerError, sessionDelta, status, stuck, toolCall, usage, type Alarm, type Health, type Turn } from './health'
 import { animate } from './wave'
 
 import { time, content, timeline, markdown } from './messages'
 export interface Agent {
-  key: string; machine: Machine; profile: string; title: string; company: string
+  cap?:number; health:Health; key: string; machine: Machine; profile: string; title: string; company: string
   hasDescription?: boolean; description: string; stored: string; last: string; time: number; unread: boolean; working: boolean
 }
 interface Thread {
+  turn?:Turn; baseline?:ReturnType<typeof usage>; totals?:ReturnType<typeof usage>
   effort?: string; model?: string; generation?: number; runtime?: string
   history?: Data[]; prompts?: Data[]; inflight?: Promise<void>; submitting?: boolean
   complete?: (text:string, error?:boolean)=>void
@@ -20,7 +22,7 @@ interface Thread {
 const app = document.querySelector<HTMLElement>('#app')!
 const sidebar = el('aside', 'sidebar')
 const machines: Machine[] = [{}]
-if (preview) machines.push({ ssh: 'demo@preview' })
+if (preview) machines.push({ ssh: 'demo@preview' },{ ssh:'demo@mac-mini' })
 else for (const key of ['desk.ssh','desk.mac']) {
   const ssh = localStorage.getItem(key)
   if (ssh) machines.push({ ssh, identity: localStorage.getItem(key+'Identity') || undefined })
@@ -52,7 +54,8 @@ async function hydrate(machine: Machine, row: Data): Promise<Agent> {
   const soul = str(info.soul || info.soul_md || record(info.files)['SOUL.md'])
   const title = (explicit || str(info.display_name) || soul.match(/^##[ \t]+(.+)$/m)?.[1] || profile).trim()
   return {
-    key, machine, profile, title,
+    key, machine, profile, title, cap:typeof saved.cap === 'number' ? saved.cap : undefined,
+    health:prior?.health || {alarms:[],meter:preview ? {} : JSON.parse(localStorage.getItem('desk.meter.'+key) || '{}')},
     company: str(company.company, title.toLowerCase() === 'piper' ? 'safure' : 'none'),
     hasDescription: typeof (info.description ?? row.description) === 'string',
     description: str(saved.title) || str(info.description) || str(row.description) || str(row.title) || machineLabel(machine),
@@ -78,6 +81,20 @@ for (const name of ['Lappy','Hetzner Box','Mac mini']) {
   group.append(el('h3','muted',name),offline)
   groups.set(name,{group,offline})
   roster.append(group)
+}
+const down = new Map<string,number>()
+function connection(id:string,connected:boolean,since=Date.now()) {
+  const machine = machines.find(m=>machineId(m) === id)
+  if (!machine) return
+  if (connected) down.delete(id)
+  else if (!down.has(id)) down.set(id,since)
+  const label = machineLabel(machine)
+  const section = groups.get(label)!
+  const dim = offline(down.get(id),Date.now())
+  section.group.classList.toggle('offline',dim)
+  const title = label+(dim ? ' offline' : '')
+  if (section.group.children[0].textContent !== title) section.group.children[0].textContent = title
+  section.offline.hidden = connected || dim || agents.some(a=>a.machine === machine)
 }
 const searchRow = el('div','row search')
 const search = input('Search bots and chats')
@@ -138,17 +155,18 @@ const chats = groupChats(agents,roster,titlebar,body,selectChat,async (room,memb
     return await new Promise<string>((resolve,reject)=>{
       const complete: Thread['complete'] = (answer,failed)=> failed || !answer ? reject(Error(answer || 'No reply.')) : resolve(answer)
       state.complete = complete
-      updateRow(source)
       void ensureThread(agent,true).then(async ()=>{
         if (state.complete !== complete) return
         member.session = agent.stored
-        agent.working = true
+        begin(agent)
+        updateRow(source)
         const receipt = await rpc(agent.machine,'prompt.submit',{profile:agent.profile,session_id:state.runtime,
           text,submission_id:crypto.randomUUID(),queued:true,surface:'desktop',attachments:[]})
         if (receipt.ok === false || ['unknown','terminal'].includes(str(receipt.status))) reject(Error('Check delivery.'))
       }).catch(reject)
     })
   } finally {
+    state.turn = undefined
     state.complete = undefined
     state.partial = state.started = state.steps = undefined
     state.prompts = []
@@ -164,7 +182,92 @@ const chats = groupChats(agents,roster,titlebar,body,selectChat,async (room,memb
     state.complete?.('',true)
   }
 })
-function updateRow(agent: Agent) {
+function begin(agent:Agent, start=Date.now()) {
+  const state = thread(agent)
+  agent.working = true
+  state.started ??= performance.now()-(Date.now()-start)
+  state.turn ??= {start,last:start}
+  return state.turn
+}
+function sourceOf(agent:Agent) {
+  return participants.has(agent.key) ? findAgent(machineId(agent.machine)+':'+agent.profile)! : agent
+}
+function raise(agent:Agent,alarm?:Alarm) {
+  if (!alarm) return
+  const source = sourceOf(agent)
+  const turn = thread(agent).turn
+  if (turn) turn.flagged = true
+  const alarms = source.health.alarms
+  const old = alarms.find(a=>a.kind === alarm.kind)
+  if (old) old.label = alarm.label
+  else {
+    alarms.unshift(alarm)
+    source.unread = activeAgent !== source.key
+  }
+  refresh(source)
+  return old || alarm
+}
+function saveMeter(agent:Agent) {
+  if (preview) return
+  try { localStorage.setItem('desk.meter.'+agent.key,JSON.stringify(agent.health.meter)) }
+  catch { /* Continue monitoring in memory when storage is full. */ }
+}
+function account(agent:Agent,data:Data,cumulative=false) {
+  const source = sourceOf(agent)
+  const state = thread(agent)
+  const turn = state.turn
+  if (cumulative) {
+    const {totals,delta} = sessionDelta(data,state.baseline)
+    state.totals = totals
+    data = delta
+  }
+  if (!turn) { state.baseline = state.totals; return }
+  const result = measure(source.health.meter,turn,data,source.cap,Date.now())
+  source.health.meter = result.meter
+  turn.cost = result.cost
+  turn.tokens = result.tokens
+  saveMeter(source)
+  const line = raise(agent,result.alarm)
+  if (!result.interrupt || !line) return
+  line.detail = 'Daily cap crossed.'
+  const session = state.runtime || agent.stored
+  if (!agent.working || !session) { refresh(source); return }
+  line.dismissed = false
+  line.detail += ' Stop requested.'
+  refresh(source)
+  void rpc(agent.machine,'session.interrupt',{profile:agent.profile,session_id:session,
+    execution_generation:state.generation}).then(result=>{
+    if (result.ok === false) throw Error()
+    line.detail = 'Daily cap crossed. Stop sent.'
+    if (state.turn === turn && agent.working) {
+      ended(agent,'',undefined,undefined,true)
+      if (state.complete) state.complete('Daily cap crossed.',true)
+      else finish(agent,state.partial || 'Stopped.')
+    }
+  }).catch(()=>{ line.detail = 'Daily cap crossed. Stop failed.' }).finally(()=>refresh(source))
+}
+function ended(agent:Agent,text:string,error?:string,provider?:string,stopped=false) {
+  const source = sourceOf(agent)
+  const health = source.health
+  const state = thread(agent)
+  const result = outcome(health.meter,state.turn || {start:0,last:0},text,error,provider,stopped)
+  health.meter = result.meter
+  saveMeter(source)
+  if (result.clear) {
+    health.alarms = []
+    health.cleared = Date.now()
+  }
+  raise(agent,result.alarm)
+  state.baseline = state.totals
+  state.turn = undefined
+  if (source !== agent) refresh(source)
+}
+export function routines(agent:Agent,jobs:Data[]) {
+  agent.health.jobs = jobs
+  refresh(agent)
+  return jobs
+}
+function updateRow(agent: Agent, clock=false) {
   if (!machines.includes(agent.machine)) return
   if (participants.has(agent.key)) {
     const source = findAgent(machineId(agent.machine)+':'+agent.profile)
@@ -175,16 +278,23 @@ function updateRow(agent: Agent) {
   if (!row) {
     row = button('', () => openChat(agent),'contact')
     row.title = machineLabel(agent.machine)
-    row.append(orb(agent.company),el('span'),el('time'),el('small'),dot('unread'))
+    row.append(orb(agent.company),el('span'),el('time'),el('small'),dot('unread'),el('small','health'))
     rows.set(agent.key,row)
     groups.get(row.title)!.group.append(row)
   }
   const turns = [...participants.values()].filter(a=>a.machine === agent.machine && a.profile === agent.profile && thread(a).complete)
-  const working = agent.working || !!turns.length
+  const running = [agent,...turns].filter(a=>a.working).map(a=>begin(a))
   const waiting = thread(agent).prompts?.length || turns.some(a=>thread(a).prompts?.length)
+  const {tone,label} = status(agent.health,running,!!waiting,Date.now())
+  if (clock && row.dataset.tone === tone && row.children[5].textContent === label) return
+  const working = tone === 'working'
+  row.dataset.tone = tone
+  row.children[5].textContent = label
+  row.children[5].toggleAttribute('hidden',!label)
+  row.children[5].setAttribute('title',label)
   row.toggleAttribute('data-working',working)
   if (activeAgent === agent.key) stage.toggleAttribute('data-working',agent.working)
-  animate(row.children[0],waiting ? 'waiting' : working ? 'working' : undefined)
+  animate(row.children[0],tone === 'blue' ? 'waiting' : working ? 'working' : undefined)
   row.dataset.selected = String(activeAgent === agent.key)
   row.children[1].textContent = agent.title
   row.children[2].textContent = agent.time ? time(agent.time) : ''
@@ -197,6 +307,7 @@ function updateRow(agent: Agent) {
   row.children[4].toggleAttribute('hidden',!unread)
   row.classList.toggle('unread',unread)
   filter(agent)
+  if (clock && activeAgent === agent.key) threadRefresh?.()
 }
 function filter(agent: Agent) {
   const q = search.value.trim().toLowerCase()
@@ -238,7 +349,6 @@ app.onkeydown = event => {
 }
 
 async function loadMachine(machine: Machine) {
-  const { offline } = groups.get(machineLabel(machine))!
   for (const agent of agents.slice()) {
     if (machines.includes(agent.machine)) continue
     for (const [key,bot] of participants) if (bot.machine === agent.machine) {
@@ -262,7 +372,7 @@ async function loadMachine(machine: Machine) {
   try {
     const result = await rpc(machine,'profiles.list',{include_sessions:true})
     if (!machines.includes(machine)) return
-    offline.hidden = true
+    connection(machineId(machine),true)
     const profiles = list(result.profiles).filter(row=>str(row.name))
     const loaded = await Promise.all(profiles.map(row=>hydrate(machine,row)))
     if (!machines.includes(machine)) return
@@ -275,7 +385,10 @@ async function loadMachine(machine: Machine) {
         for (let n=2;conflict(next.title,old);n++) next.title = label+' '+n
       }
       const agent = old ? Object.assign(old,next) : next
-      if (!old) agents.push(agent)
+      if (!old) {
+        agents.push(agent)
+        if (agent.working && agent.time) begin(agent,Math.min(Date.now(),agent.time*1000))
+      }
       updateRow(agent)
       if (!activeAgent) openChat(agent)
       if (agent.stored) void loadApprovals(agent)
@@ -283,7 +396,7 @@ async function loadMachine(machine: Machine) {
     chats.sync()
   } catch (error) {
     if (!machines.includes(machine)) return
-    offline.hidden = false
+    connection(machineId(machine),false)
     if (!activeAgent) body.replaceChildren(el('p','muted',errorText(error)))
   }
 }
@@ -337,6 +450,7 @@ async function ensureThread(agent: Agent, create = false, refresh = false) {
       ? await rpc(agent.machine, 'session.resume', { ...args, session_id: agent.stored })
       : await rpc(agent.machine, 'session.create', { ...args, source: 'gui', title: participants.has(agent.key) ? 'Group Chat' : 'Bot Chat',
           hidden: true, follow_profile_config: true, request_id: crypto.randomUUID() })
+    if (!preview && down.has(machineId(agent.machine))) connection(machineId(agent.machine),true)
     if (typeof snapshot.execution_generation === 'number') {
       if (snapshot.execution_generation < (state.generation ?? 0) && state.runtime) return
       state.generation = snapshot.execution_generation
@@ -349,7 +463,14 @@ async function ensureThread(agent: Agent, create = false, refresh = false) {
       for (const request of list(snapshot.open_requests)) if (request.method === 'clarify')
         addPrompt(state,{...record(request.params),kind:'clarify',request_id:request.id})
     }
-    agent.working = snapshot.running === true
+    if (snapshot.usage && !state.baseline) state.baseline = state.totals = usage(record(snapshot.usage))
+    const last = state.history?.at(-1)
+    if (!snapshot.running && last?.role === 'assistant') {
+      const label = providerError(content(last),str(last.provider || snapshot.provider))
+      if (label) raise(agent,{kind:'provider',label})
+    }
+    agent.working = snapshot.running === true || (preview && agent.working)
+    if (!agent.working) state.started = state.turn = undefined
     updateRow(agent)
     if (!state.runtime && !preview) throw new Error('Hermes did not return a thread.')
   })()
@@ -478,11 +599,36 @@ function openChat(agent: Agent) {
     summary.textContent = 'Working for '+Math.floor((performance.now()-state.started!)/1000)+'s'
     timer = window.setTimeout(tick,1000)
   }
-  conversation.append(live,prompts)
+  const notices = el('div','notices')
+  conversation.append(live,notices,prompts)
+  let lastNotice = ''
   const cards = new Map<Data,HTMLElement>()
   const updateMessages = () => {
     if (!messages.isConnected) return
     const pinned = conversation.scrollHeight-conversation.clientHeight-conversation.scrollTop < 90
+    const alarms = agent.health.alarms.filter(a=>!a.dismissed)
+    const row = rows.get(agent.key)!
+    const watch = row.dataset.tone === 'amber' ? row.children[5].textContent : ''
+    const notice = JSON.stringify([alarms,watch])
+    if (notice !== lastNotice) {
+      lastNotice = notice
+      notices.replaceChildren()
+      function line(text:string,alarm?:Alarm) {
+        const item = el('div','row muted')
+        item.append(el('p','','Hermes Desk: '+text),button('Dismiss',()=>{
+          if (alarm) alarm.dismissed = true
+          else if (watch?.startsWith('Missed')) agent.health.cleared = Date.now()
+          else for (const bot of [agent,...participants.values()]) {
+            const turn = thread(bot).turn
+            if (turn && sourceOf(bot) === agent && stuck(turn,Date.now())) turn.ignored = true
+          }
+          refresh(agent)
+        }))
+        notices.append(item)
+      }
+      for (const alarm of alarms) line(alarm.label+'. '+(alarm.detail || ''),alarm)
+      if (watch) line(watch)
+    }
     const pending = state.prompts || []
     for (const [item,card] of cards) if (!pending.includes(item)) { cards.delete(item); card.remove() }
     for (const item of pending) if (!cards.has(item)) {
@@ -501,10 +647,8 @@ function openChat(agent: Agent) {
       send.setAttribute('aria-label',mode)
       send.replaceChildren(icon(mode))
       clearTimeout(timer)
-      if (agent.working) {
-        state.started ??= performance.now()
-        tick()
-      } else {
+      if (agent.working) tick()
+      else {
         work.replaceChildren(summary)
         work.open = false
       }
@@ -525,7 +669,7 @@ function openChat(agent: Agent) {
         const stopped = await rpc(agent.machine,'session.interrupt',{profile:agent.profile,session_id:state.runtime,
           execution_generation:state.generation})
         if (stopped.ok === false) throw new Error('Hermes could not stop the turn.')
-        if (agent.working) finish(agent,state.partial || 'Stopped.')
+        if (agent.working) { ended(agent,'',undefined,undefined,true); finish(agent,state.partial || 'Stopped.') }
       } catch (error) { status.textContent = errorText(error) }
       finally { send.disabled = false }
       return
@@ -556,14 +700,14 @@ function openChat(agent: Agent) {
       }
       const history = state.history || []
       state.history = [...history, { role:'user', content:prompt }]
-      agent.working = true
-      state.started = performance.now()
+      begin(agent)
       refresh(agent)
       try {
         const receipt = await rpc(agent.machine, 'prompt.submit', {
           profile: agent.profile, session_id: state.runtime, text: prompt,
           submission_id: crypto.randomUUID(), queued: true, surface: 'desktop', attachments, ...modelOverride
         })
+        if (receipt.ok === false) throw Error(str(receipt.error,'Hermes could not start the turn.'))
         if (typeof receipt.execution_generation === 'number') state.generation = Math.max(state.generation ?? 0,receipt.execution_generation)
         attachment = undefined
         if (agent.working && (receipt.voice_stopped || receipt.status === 'terminal' || receipt.status === 'unknown')) {
@@ -571,6 +715,7 @@ function openChat(agent: Agent) {
           finish(agent,'')
         }
       } catch (error) {
+        ended(agent,'',errorText(error))
         state.history = history
         agent.working = false
         state.started = undefined
@@ -650,11 +795,13 @@ function openChat(agent: Agent) {
 
 export function handleFrame(machine: string, frame: Data) {
   if (frame.method === 'disconnect') {
+    connection(machine,false)
     for (const agent of [...agents,...participants.values()].filter(a => machineId(a.machine) === machine)) {
       const state = thread(agent)
       state.complete?.('Disconnected.',true)
       state.runtime = state.generation = state.partial = state.steps = state.started = undefined
       state.prompts = []
+      state.turn = undefined
       agent.working = false
       refresh(agent)
       if (agent.key === activeAgent) {
@@ -664,6 +811,7 @@ export function handleFrame(machine: string, frame: Data) {
     }
     return
   }
+  if (!preview && down.has(machine)) connection(machine,true)
   const event = record(frame.params)
   const kind = str(event.type) || str(frame.method)
   const payload = record(event.payload ?? event.data ?? frame.params)
@@ -682,6 +830,11 @@ export function handleFrame(machine: string, frame: Data) {
     if (generation < (state.generation ?? 0)) return
     state.generation = generation
   }
+  if (state.turn) state.turn.last = Date.now()
+  if (kind === 'usage' || kind === 'session.usage' || kind === 'message.usage' || kind === 'usage.update') {
+    account(agent,record(payload.usage ?? payload),kind === 'session.usage')
+    return
+  }
   if (kind === 'clarify' && str(frame.id)) {
     agent.unread = activeAgent !== agent.key
     addPrompt(state,{...payload,kind:'clarify',request_id:frame.id})
@@ -696,8 +849,7 @@ export function handleFrame(machine: string, frame: Data) {
     return
   }
   if (kind === 'message.start' || kind === 'message.delta' || /^tool(?:_call)?[.](start|started|complete|completed|end)$/.test(kind)) {
-    agent.working = true
-    state.started ??= performance.now()
+    const turn = begin(agent)
     if (kind === 'message.delta') {
       state.partial = (state.partial || '') + str(payload.text || payload.delta)
       agent.last = state.partial
@@ -707,23 +859,37 @@ export function handleFrame(machine: string, frame: Data) {
       const name = str(payload.name || payload.tool_name || payload.tool || record(payload.function).name)
       const id = str(payload.tool_call_id || payload.call_id || payload.id)
       const steps = state.steps ??= []
-      if (name && !steps.some(step => id ? step.id === id : step.name === name && !kind.includes('start')))
+      if (name && !steps.some(step => id ? step.id === id : step.name === name && !kind.includes('start'))) {
         steps.push({name,id})
+        if (kind.includes('start')) {
+          const result = toolCall(turn,name,payload.arguments ?? payload.args ?? payload.tool_args ?? payload.input ?? record(payload.function).arguments)
+          turn.calls = result.calls
+          if (result.alarm) turn.looped = true
+          raise(agent,result.alarm)
+        }
+      }
     }
-    if (!participant) queuePaint(agent)
+    queuePaint(sourceOf(agent))
     return
   }
   if (['message.complete','message.error','message.interrupted','session.interrupted'].includes(kind)) {
     const text = content(payload) || content(record(payload.message)) || state.partial
-    const failure = payload.status === 'error' || kind === 'message.error'
+    const failure = payload.status === 'error' || payload.status === 'failed' || kind === 'message.error'
     const stopped = payload.status === 'interrupted' || kind.endsWith('.interrupted')
     if (!agent.working && (!text || text === agent.last) && !failure) return
-    const reason = str(payload.error) || str(payload.failure_reason) || 'Hermes could not complete this turn.'
+    const stats = payload.usage ?? record(payload.message).usage ?? event.usage
+    if (stats) {
+      state.turn ??= {start:Date.now(),last:Date.now()}
+      agent.working = false
+      account(agent,record(stats))
+    }
+    const reason = str(payload.error) || str(record(payload.error).message) || str(payload.failure_reason) || (failure && text) || 'Hermes could not complete this turn.'
+    ended(agent,text || '',failure ? reason : undefined,str(payload.provider || event.provider || record(stats).provider),stopped)
     if (participant) {
       state.complete?.(failure ? reason : text || '',failure || stopped)
       return
     }
-    finish(agent,failure ? [text,reason].filter(Boolean).join('\n\n') : text || (stopped ? 'Stopped.' : ''))
+    finish(agent,failure ? [text === reason ? '' : text,reason].filter(Boolean).join('\n\n') : text || (stopped ? 'Stopped.' : ''))
     return
   }
   if (kind === 'approval.cancelled' && Array.isArray(payload.request_ids)) {
@@ -736,9 +902,26 @@ export function handleFrame(machine: string, frame: Data) {
     dismiss(agent,promptId(payload) || promptId(event))
 }
 
-onGateway(handleFrame).then(() => {
-  if (preview) void loadMachine(machines[0]).then(()=>loadMachine(machines[1]))
-  else for (const machine of machines) void loadMachine(machine)
+onGateway(handleFrame).then(async () => {
+  if (preview) {
+    for (const machine of machines) await loadMachine(machine)
+    const now = Date.now()
+    const working = findAgent('local:eco')!, stuck = findAgent('demo@preview:tess')!
+    begin(working,now-120000).last = now
+    begin(stuck,now-720000)
+    refresh(working)
+    refresh(stuck)
+    const sample:Turn = {start:now,last:now}
+    for (let i=0;i<5;i++) {
+      const result = toolCall(sample,'browser',{})
+      sample.calls = result.calls
+      raise(findAgent('local:piper')!,result.alarm)
+    }
+    const stock = findAgent('demo@preview:livestock')!
+    ended(stock,stock.last)
+    routines(findAgent('demo@preview:brief')!,[{next_run_at:new Date(now-86400000).setHours(8,30,0,0)}])
+    connection(machineId(machines[2]),false,now-31000)
+  } else for (const machine of machines) void loadMachine(machine)
 }).catch(error => body.replaceChildren(el('p','muted',errorText(error))))
 
 const pendingRows = new Set<Agent>()
@@ -769,8 +952,17 @@ function finish(agent: Agent, text: string) {
       }
     })
   }
+  state.turn = undefined
   state.partial = state.started = state.steps = undefined
   refresh(agent)
 }
+
+// Local clock only. No requests or session refreshes.
+if (typeof document.addEventListener === 'function') window.setInterval(()=>{
+  for (const id of down.keys()) connection(id,false)
+  const active = new Set(agents.filter(a=>a.working || a.health.jobs?.length))
+  for (const bot of participants.values()) if (bot.working) active.add(sourceOf(bot))
+  for (const agent of active) updateRow(agent,true)
+},5000)
 
 startPaintings()

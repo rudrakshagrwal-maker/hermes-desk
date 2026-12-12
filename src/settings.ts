@@ -1,6 +1,6 @@
 import { machineDialog, newAgent, renderConnections } from './forms'
 import { createAssignment, occurrences, repeatFields, routineEditor } from './routines'
-import { conflict, identityKey, type Agent } from './main'
+import { conflict, identityKey, routines, type Agent } from './main'
 import { time } from './messages'
 import { list, rpc, machineLabel, preview, rest, record, str, type Data, type Machine } from './engine'
 import { button, dialog, el, errorText, field, input, picker } from './ui'
@@ -222,12 +222,21 @@ export function settings(machines: Machine[], agents: Agent[], loadMachine: (mac
       for (const agent of agents) {
         const row = el('div', 'row agent-row')
         const name = input('Name',agent.title), title = input('Title',agent.description)
+        const cap = input('No cap',agent.cap?.toString())
+        cap.type = 'number'
+        cap.min = '0'
+        cap.step = 'any'
         const error = el('small')
         const save = button('Save',async () => {
           const display = name.value.trim(), description = title.value.trim()
           error.textContent = conflict(display,agent)
           if (error.textContent || !display || !description) {
             error.textContent ||= 'Enter a name and title.'
+            return
+          }
+          const daily = cap.value === '' ? undefined : Number(cap.value)
+          if (cap.validity?.badInput || (daily != null && (!Number.isFinite(daily) || daily < 0))) {
+            error.textContent = 'Enter a daily cap of zero or more.'
             return
           }
           row.inert = true
@@ -238,7 +247,8 @@ export function settings(machines: Machine[], agents: Agent[], loadMachine: (mac
               if (result.ok === false) throw Error(str(result.error,'Could not save title.'))
             }
             if (conflict(display,agent)) throw Error(conflict(display,agent))
-            localStorage.setItem(identityKey(agent.key),JSON.stringify({name:display,title:local ? description : undefined}))
+            localStorage.setItem(identityKey(agent.key),JSON.stringify({name:display,cap:daily,title:local ? description : undefined}))
+            agent.cap = daily
             agent.title = display
             agent.description = description
             update(agent)
@@ -246,7 +256,7 @@ export function settings(machines: Machine[], agents: Agent[], loadMachine: (mac
           } catch (e) { error.textContent = errorText(e) }
           finally { row.inert = false }
         })
-        row.append(field('Name',name),field('Title',title),el('small','',machineLabel(agent.machine)),save,button('Assign', () => assignmentDialog(agent)))
+        row.append(field('Name',name),field('Title',title),field('Daily cap ($)',cap),el('small','',machineLabel(agent.machine)),save,button('Assign', () => assignmentDialog(agent)))
         target.append(row,error)
       }
     }
@@ -308,7 +318,7 @@ export function settings(machines: Machine[], agents: Agent[], loadMachine: (mac
 
   async function getRoutines(agent: Agent) {
     const data: unknown = await rest(agent.machine, '/api/cron/jobs', agent.profile)
-    return list(Array.isArray(data) ? data : record(data).jobs)
+    return routines(agent,list(Array.isArray(data) ? data : record(data).jobs))
   }
   async function showCalendar(body: HTMLElement) {
     const results = await Promise.all(agents.map(async agent => ({ agent, jobs: await getRoutines(agent).catch(() => []) })))
