@@ -26,40 +26,22 @@ export function input(placeholder = '', value = '') {
 }
 
 export function picker(label: string, options: [string, string][], initial: string, onChange: (next: string) => void) {
-  const root = el('div', 'picker')
-  let value = initial
-  const menu = el('div', 'menu')
-  menu.hidden = true
-  const toggle = button('', () => { menu.hidden = !menu.hidden; toggle.setAttribute('aria-expanded', String(!menu.hidden)) })
-  toggle.setAttribute('aria-label', label)
-  toggle.setAttribute('aria-expanded', 'false')
-  const text = () => { toggle.textContent = (options.find(([key]) => key === value)?.[1] || label) + ' ▾' }
-  menu.append(...options.map(([key, title]) => button(title, () => {
-    value = key
-    menu.hidden = true
-    toggle.setAttribute('aria-expanded', 'false')
-    text()
-    onChange(value)
-    toggle.focus()
-  })))
-  root.addEventListener('focusout', event => {
-    if (!root.contains(event.relatedTarget as Node | null)) { menu.hidden = true; toggle.setAttribute('aria-expanded', 'false') }
-  })
-  root.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { menu.hidden = true; toggle.focus() }
-  })
-  text()
-  root.append(toggle, menu)
-  return root
+  const menu = el('select')
+  menu.setAttribute('aria-label', label)
+  if (!options.some(([value]) => value === initial)) menu.append(new Option(label, initial))
+  for (const [value, title] of options) menu.append(new Option(title, value))
+  menu.value = initial
+  menu.onchange = () => onChange(menu.value)
+  return menu
 }
 
 export function dialog(title: string, contents: HTMLElement[]) {
-  const root = el('dialog', 'glass dialog')
+  const root = el('dialog', 'dialog')
   const header = el('header', 'row')
   const heading = el('h2', '', title)
   heading.id = 'dialog-' + crypto.randomUUID()
   root.setAttribute('aria-labelledby', heading.id)
-  const close = button('Close', () => root.close(), 'icon-button dialog-close')
+  const close = button('Close', () => root.close(), 'dialog-close')
   close.setAttribute('aria-label', 'Close dialog')
   header.append(heading, close)
   root.append(header, ...contents)
@@ -69,20 +51,13 @@ export function dialog(title: string, contents: HTMLElement[]) {
   return root
 }
 
-const logos: Record<string, string> = {
-  safure: '/logos/safure.svg', ecovalley: '/logos/ev-lotus-white.png', a2z: '/logos/a2z-mark-white.webp'
-}
-export function orb(company: string) {
-  const root = el('span', 'orb')
-  root.dataset.company = company
-  root.setAttribute('aria-hidden', 'true')
-  if (logos[company]) {
-    const img = el('img')
-    img.src = logos[company]
-    img.alt = ''
-    root.append(img)
-  }
-  return root
+export function orb(company = 'ea') {
+  const name = company.toLowerCase()
+  const img = el('img', 'orb')
+  img.src = '/orbs/orb-' + (['safure','ecovalley','a2z'].includes(name) ? name : 'ea') + '.webp'
+  img.alt = ''
+  img.draggable = false
+  return img
 }
 
 export const dot = (status: string) => {
@@ -90,16 +65,6 @@ export const dot = (status: string) => {
   node.dataset.status = status
   node.setAttribute('aria-label', status)
   return node
-}
-
-export function panel(title: string, action?: HTMLElement) {
-  const section = el('section', 'glass panel')
-  const header = el('header', 'row panel-bar')
-  header.append(el('h1', '', title))
-  if (action) header.append(action)
-  const body = el('div', 'panel-body')
-  section.append(header, body)
-  return { section, body }
 }
 
 export const errorText = (error: unknown) => typeof error === 'string' ? error :

@@ -350,12 +350,14 @@ impl Connection {
                         match message {
                             Some(Ok(Message::Text(message))) => {
                                 let Ok(mut frame) = serde_json::from_str::<Value>(message.as_str()) else { continue };
-                                if let Some(reply) = frame["id"].as_u64().and_then(|id| pending.remove(&id)) {
-                                    let result = if frame.get("error").is_some() { Err(rpc_error(&frame["error"])) }
+                                if let Some(reply) = frame["id"].as_u64().filter(|_| frame.get("method").is_none()).and_then(|id| pending.remove(&id)) {
+                                    let result = if !frame["error"].is_null() { Err(rpc_error(&frame["error"])) }
                                         else { Ok(frame["result"].take()) };
                                     let _ = reply.send(result);
                                 } else if frame.get("method").is_some() {
-                                    if frame["method"] == "clarify" {
+                                    if frame["params"]["type"] == "request.cancel" {
+                                        if let Some(id) = frame["params"]["payload"]["id"].as_str() { clarifications.remove(id); }
+                                    } else if frame["method"] == "clarify" {
                                         if let Some(id) = frame["id"].as_str() {
                                             if clarifications.len() < 100 { clarifications.insert(id.to_owned()); }
                                         }
@@ -414,9 +416,11 @@ pub async fn rpc(
         "session.resume",
         "session.title",
         "session.info",
+        "session.interrupt",
         "prompt.submit",
         "session.events.since",
         "approval.pending",
+        "approval.received",
         "approval.respond",
         "image.attach_bytes",
         "clarify.respond",

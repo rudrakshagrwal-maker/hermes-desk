@@ -9,8 +9,40 @@ export const list = (value: unknown): Data[] => Array.isArray(value) ? value.map
 export const str = (value: unknown, fallback = '') => typeof value === 'string' ? value : fallback
 export const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : 0
 export const machineId = (machine: Machine) => machine.ssh || 'local'
-export const machineLabel = (machine: Machine) => machine.ssh ? 'Hetzner box' : 'This laptop'
-export const preview = import.meta.env.DEV && new URLSearchParams(location.search).get('preview') === '1'
+export const machineLabel = ({ssh}: Machine) => !ssh ? 'Lappy'
+  : /(?:^|[.-])mac(?:[-_.]?mini)?(?:[.\d_-]|$)/i.test(ssh.split('@').pop()!) ? 'Mac mini' : 'Hetzner Box'
+export const preview = import.meta.env.DEV && !('__TAURI_INTERNALS__' in window) && new URLSearchParams(location.search).get('preview') === '1'
+
+export function startPaintings() {
+  const root = document.documentElement
+  if (preview) {
+    root?.style.setProperty('--painting','url("/preview-painting.jpg")')
+    return
+  }
+  let previous: string | null = null
+  let due = 0
+  async function rotate() {
+    if (document.hidden || Date.now() < due) return
+    due = Date.now() + 3_600_000
+    try {
+      const next = await invoke<[string,string] | null>('next_painting',{previous})
+      if (!next) {
+        previous = null
+        root.style.removeProperty('--painting')
+        return
+      }
+      if (previous === next[0]) return
+      const image = new Image()
+      image.src = 'data:image/jpeg;base64,' + next[1]
+      await image.decode()
+      previous = next[0]
+      root.style.setProperty('--painting','url("' + image.src + '")')
+    } catch { /* Keep the gradient or the last decoded painting. */ }
+    finally { window.setTimeout(rotate,Math.max(0,due-Date.now())) }
+  }
+  document.addEventListener('visibilitychange',rotate)
+  void rotate()
+}
 
 export const rpc = (machine: Machine, method: string, params: Data = {}) =>
   preview ? fixture(method, params, machine) : invoke<Data>('rpc', { machine, method, params })
@@ -23,29 +55,55 @@ export const rest = (machine: Machine, path: string, profile = 'default', method
 export const answerClarification = (machine: Machine, request: string, answers: Data) =>
   preview ? Promise.resolve() : invoke('answer_clarification', { machine, request, answers })
 
-export function onGateway(action: (machine: string, frame: Data) => void) {
-  if (!preview) void listen<{ machine: string; frame: Data }>('hermes-event', ({ payload }) => action(payload.machine, payload.frame))
+let demoEvent: (machine: string, frame: Data) => void
+const runs = new Map<string,number[]>()
+export async function onGateway(action: (machine: string, frame: Data) => void) {
+  if (preview) demoEvent = action
+  else await Promise.all([
+    listen<{ machine: string; frame: Data }>('hermes-event', ({ payload }) => action(payload.machine, payload.frame)),
+    listen<string>('hermes-disconnect', ({ payload }) => action(payload,{method:'disconnect'}))
+  ])
 }
 
 const demoProfiles = [
-  { name: 'default', display_name: 'Hermes EA', canonical_session: { id: 'preview', preview: 'I grouped the decisions that need you.' } },
-  { name: 'piper', display_name: 'Piper', canonical_session: { id: 'preview', preview: 'Drafts ready for review.' } },
-  { name: 'tess', display_name: 'Tess', canonical_session: { id: 'preview', preview: 'The listing checks are complete.' } },
-  { name: 'eco', display_name: 'EcoValley', ui_meta: { 'hermes-desk': { company: 'ecovalley' } } }
-]
+  ['default','Hermes EA','none','The supplier draft is ready.'],
+  ['piper','Piper','safure','I saved the replies for review.'],
+  ['eco','EcoValley','ecovalley','Two deliveries are due today.'],
+  ['tess','Tess','safure','The listing checks are complete.'],
+  ['livestock','A2Z Livestock','a2z','I updated the stock sheet.']
+].map(([name,display_name,company,preview],i) => ({
+  name, display_name, ui_meta: {'hermes-desk': {company}},
+  canonical_session:{id:name,preview,last_active:Date.now()/1000-i*820}
+}))
 const demoMessages = [
-  { role: 'user', content: 'Can you check what needs my attention this morning?' },
-  { role: 'assistant', content: 'I found two decisions for you. I put the supplier follow-up and the product link review on Home.', duration: 12 },
-  { role: 'user', content: 'Keep the other items moving.' },
-  { role: 'assistant', content: 'I’ll continue the checks and put the results here.' }
+  {role:'user',content:'What needs my attention this morning?'},
+  {role:'assistant',content:'Two items are due today.\n\n- **EcoValley** needs a delivery date from the supplier.\n- **SAFURE** has three customer replies ready for review.',duration:21,tool_calls:[{name:'Read delivery schedule'},{name:'Check pending replies'}]},
+  {role:'user',content:'Draft a follow-up for the supplier.'},
+  {role:'assistant',content:'The supplier draft is ready.\n\nCan you confirm the dispatch date for our next silicone shipment and share the tracking number?',duration:8,tool_calls:[{name:'Read last order'},{name:'Draft follow-up'}]}
 ]
 function fixture(action: string, params: Data, machine: Machine): Promise<Data> {
   let result: Data
   switch (action) {
-    case 'profiles.list': result = { profiles: machine.ssh ? demoProfiles :
-      demoProfiles.filter(profile => profile.name === 'default') }; break
-    case 'session.resume': result = { session_id: 'preview', stored_session_id: 'preview', messages: demoMessages }; break
-    case 'approval.pending': result = params.profile === 'default' && !machine.ssh ? { pending: [{ id: 'preview-approval', command: 'Prepare the supplier follow-up', session_id: 'preview' }] } : {}; break
+    case 'prompt.submit': {
+      const session_id = str(params.session_id)
+      const events = [['message.start',{}],['tool.start',{name:'Read notes'}],
+        ['message.delta',{text:'I checked **the notes**.'}],['message.delta',{text:' There are no new items.'}],['message.complete',{}]] as const
+      runs.set(session_id,events.map(([type,payload],i) => window.setTimeout(() => {
+        if (type === 'message.complete') runs.delete(session_id)
+        demoEvent(machineId(machine),{params:{type,session_id,payload}})
+      },i*650)))
+      result = {}
+      break
+    }
+    case 'session.interrupt':
+      runs.get(str(params.session_id))?.forEach(id => clearTimeout(id))
+      runs.delete(str(params.session_id))
+      result = {}
+      break
+    case 'profiles.list': result = { profiles: machine.ssh ? demoProfiles.slice(3) : demoProfiles.slice(0,3) }; break
+    case 'session.resume': result = {execution_generation:1,session_id:params.profile,stored_session_id:params.profile,
+      messages:params.profile === 'default' ? demoMessages : [{role:'assistant',duration:5,content:demoProfiles.find(p=>p.name===params.profile)?.canonical_session.preview}]}; break
+    case 'approval.pending': result = params.profile === 'default' && !machine.ssh ? { approvals: [{ request_id: 'preview-approval', command: 'Send this follow-up to the supplier?', session_id: 'default' }] } : {}; break
     case 'groups.list': result = { rooms: machine.ssh ? [{ room_id: 'sample-room', name: 'Company leads' }] : [] }; break
     case 'groups.log': result = { events: [] }; break
     case 'mcp.servers.status': result = { servers: [{ name: 'google-workspace', status: 'connected', tools: 14 }, { name: 'chrome-devtools', status: 'disabled', tools: 0 }] }; break
@@ -53,6 +111,10 @@ function fixture(action: string, params: Data, machine: Machine): Promise<Data> 
     case '/api/env': result = { ANTHROPIC_API_KEY: { is_set: true, provider: 'anthropic' } }; break
     case '/api/cron/jobs': result = { jobs: [{ id: 'sample-routine', name: 'Morning brief', enabled: true, schedule_display: '08:30 daily', next_run_at: new Date().toISOString() }] }; break
     case '/api/config': result = { model: { default: 'claude-haiku', provider: 'anthropic' }, agent: { max_turns: 40 }, stt: { enabled: true }, browser: {}, mcp_servers: {} }; break
+    case '/api/model/options': result = {model:'claude-haiku',provider:'anthropic',providers:[
+      {provider:'anthropic', models:[{id:'claude-haiku',label:'Haiku'}, {id:'claude-sonnet',label:'Sonnet'}]},
+      {slug:'deepseek',name:'DeepSeek', models:[{id:'deepseek-v4-pro',label:'DeepSeek V4 Pro'}]}
+    ]}; break
     case '/api/model/info': result = { model: 'claude-haiku', provider: 'anthropic' }; break
     default: result = {}
   }

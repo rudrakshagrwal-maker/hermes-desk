@@ -1,3 +1,4 @@
+import { modelPicker } from './models'
 import { machineId, machineLabel, list, record, rest, rpc, str, type Data, type Machine } from './engine'
 import { button, dialog, dot, el, errorText, field, input, picker } from './ui'
 import { createAssignment, repeatFields } from './routines'
@@ -27,7 +28,8 @@ export function newAgent(machines: Machine[], initial: Machine, done: () => void
   let created = ''
   const name = input('Listing monitor')
   const job = input('Check listings and report changes')
-  const model = input('Machine default')
+  const model = modelPicker()
+  void model.load(machine)
   const routine = repeatFields()
   const status = el('p', 'muted')
   const create = button('Create agent', async () => {
@@ -38,14 +40,10 @@ export function newAgent(machines: Machine[], initial: Machine, done: () => void
     try {
       const schedule = routine.rule()
       if (!created) {
-        const override = model.value.trim()
-        const modelInfo = override ? await rest(machine, '/api/model/info') : {}
-        const provider = str(modelInfo.provider)
-        if (override && !provider) throw new Error('The machine did not report a model provider.')
         const result = await rpc(machine, 'profiles.create', {
           name: slug, clone_from: 'default', share_auth: true, description: job.value.trim(),
           soul: '# ' + display + '\n\nYour job: ' + job.value.trim() + '\n',
-          ...(override ? { model: override, provider } : {})
+          ...model.selected()
         })
         created = str(result.name, slug)
         name.readOnly = true
@@ -63,11 +61,12 @@ export function newAgent(machines: Machine[], initial: Machine, done: () => void
   }, 'primary')
   const machinePicker = picker('Machine', machines.map(item => [machineId(item), machineLabel(item)]), machineId(machine), id => {
     machine = machines.find(item => machineId(item) === id) || initial
+    void model.load(machine)
   })
   const root = dialog('New agent', [
     field('Name', name), field('Job', job), field('Machine', machinePicker),
     field('Company', picker('Company', [['none', 'None'], ['safure', 'SAFURE'], ['ecovalley', 'EcoValley'], ['a2z', 'A2Z']], company, value => { company = value })),
-    field('Model ID', model), el('details', 'optional-routine'), status, create
+    field('Model', model.menu), el('details', 'optional-routine'), status, create
   ])
   const details = root.querySelector('details')!
   details.append(el('summary', '', 'Add a routine'), routine.root)

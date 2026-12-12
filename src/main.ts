@@ -1,73 +1,33 @@
-import { getCurrentWindow } from '@tauri-apps/api/window'
-import { answerClarification, list, machineId, machineLabel, number, onGateway, preview, record, rest, rpc, str, type Data, type Machine } from './engine'
-import { machineDialog, newAgent, renderConnections } from './forms'
-import { createAssignment, occurrences, repeatFields, routineEditor } from './routines'
-import { renderSettings } from './settings'
-import { button, dialog, dot, el, errorText, field, input, orb, panel, picker } from './ui'
+import { answerClarification, list, machineId, machineLabel, number, onGateway, startPaintings, preview, record, rest, rpc, str, type Data, type Machine } from './engine'
+import { modelPicker } from './models'
+import { button, dot, el, errorText, field, input, orb, picker } from './ui'
 import { recordVoice } from './voice'
 import './style.css'
 
-interface Agent {
+import { time, content, timeline, markdown } from './messages'
+export interface Agent {
   key: string; machine: Machine; profile: string; title: string; company: string
   description: string; stored: string; last: string; time: number; unread: boolean; working: boolean
 }
-interface Thread { runtime?: string; history?: Data[]; prompts?: Data[]; inflight?: Promise<void>; started?: number; partial?: string }
-interface Room { key: string; machine: Machine; id: string; name: string }
-type Screen = 'Home' | 'Agents' | 'Connections' | 'Routines' | 'Settings' | 'Chat'
-
+interface Thread {
+  effort?: string; model?: string; generation?: number; runtime?: string
+  history?: Data[]; prompts?: Data[]; inflight?: Promise<void>; submitting?: boolean
+  started?: number; partial?: string; steps?: Data[]
+}
 const app = document.querySelector<HTMLElement>('#app')!
 const sidebar = el('aside', 'sidebar')
-const roomList = el('section', 'room-list')
-const machineTree = el('div', 'machine-tree')
-const nav = el('nav')
-const stage = el('main', 'stage')
-const searchBox = input('Search agents and messages')
-searchBox.setAttribute('aria-label', 'Search agents and messages')
-const searchResults = el('section', 'search-results')
-const titlebar = el('div', 'titlebar')
-titlebar.setAttribute('data-tauri-drag-region', '')
-const windowButtons = el('div', 'window-buttons')
-if (!preview) {
-  const window = getCurrentWindow()
-  for (const [symbol, label, action] of [
-    ['−', 'Minimize', () => window.minimize()], ['□', 'Maximize or restore', () => window.toggleMaximize()],
-    ['×', 'Close', () => window.close()]
-  ] as const) {
-    const control = button(symbol, () => { void action().catch(() => {}) })
-    control.setAttribute('aria-label', label)
-    windowButtons.append(control)
-  }
+const machines: Machine[] = [{}]
+if (preview) machines.push({ ssh: 'demo@preview' })
+else for (const key of ['desk.ssh','desk.mac']) {
+  const ssh = localStorage.getItem(key)
+  if (ssh) machines.push({ ssh, identity: localStorage.getItem(key+'Identity') || undefined })
 }
-titlebar.append(windowButtons)
-const masthead = el('div', 'masthead', 'Hermes Desk')
-masthead.setAttribute('data-tauri-drag-region', '')
-if (preview) masthead.append(el('small', '', 'Sample data'))
-const settingsButton = button('Settings', () => render('Settings'), 'nav settings-link')
-const sidebarScroll = el('div', 'sidebar-scroll')
-sidebarScroll.append(searchResults, machineTree, roomList)
-sidebar.append(masthead, searchBox, nav, sidebarScroll, settingsButton)
-app.append(titlebar, sidebar, stage)
-
-let machines: Machine[] = [{}]
-const savedMachine = localStorage.getItem('desk.ssh')
-if (savedMachine) machines.push({ ssh: savedMachine, identity: localStorage.getItem('desk.sshIdentity') || undefined })
-if (preview && !savedMachine) machines.push({ ssh: 'demo@preview' })
-let agents: Agent[] = []
-let rooms: Room[] = []
-const connected = new Set<string>()
-const expanded = new Map<string, boolean>()
-const openAgents: string[] = []
+const agents: Agent[] = []
 const threads = new Map<string, Thread>()
-const boardTasks = new Map<string, Data[]>()
-const routineCache = new Map<string, Data[]>()
 const drafts = new Map<string, string>()
 let activeAgent = ''
-let activeRoom = ''
-let current: Screen = 'Home'
+let leaveChat: (() => void) | undefined
 let threadRefresh: (() => void) | undefined
-let filterTimer: number | undefined
-let filterVersion = 0
-
 function thread(agent: Agent) {
   let value = threads.get(agent.key)
   if (!value) { value = {}; threads.set(agent.key, value) }
@@ -92,168 +52,186 @@ function hydrate(machine: Machine, row: Data): Agent {
   }
 }
 
-async function loadMachine(machine: Machine) {
-  const scope = machineId(machine)
-  try {
-    const response = await rpc(machine, 'profiles.list', { include_sessions: true })
-    const data = list(response.profiles).filter(row => str(row.name)).map(row => hydrate(machine, row))
-    agents = [...agents.filter(agent => machineId(agent.machine) !== scope), ...data]
-    connected.add(scope)
-    redrawSidebar()
-    if (current === 'Home' || current === 'Agents') render(current)
-    void rpc(machine, 'groups.list').then(result => {
-      rooms = [...rooms.filter(room => machineId(room.machine) !== scope), ...list(result.rooms)
-        .filter(room => str(room.room_id)).map(room => ({
-          key: scope + ':' + str(room.room_id), machine, id: str(room.room_id), name: str(room.name, 'Room')
-        }))]
-      redrawSidebar()
-    }).catch(() => {})
-    for (const agent of data) if (agent.stored) void loadApprovals(agent)
-  } catch { connected.delete(scope); redrawSidebar() }
+
+const roster = el('nav')
+const groups = new Map<string, { group: HTMLElement; offline: HTMLElement }>()
+for (const name of ['Lappy','Hetzner Box','Mac mini']) {
+  const group = el('section','machine')
+  const offline = el('p','muted','Not connected')
+  offline.hidden = machines.some(m => machineLabel(m) === name)
+  group.append(el('h3','muted',name),offline)
+  groups.set(name,{group,offline})
+  roster.append(group)
 }
+const searchRow = el('div','row search')
+const search = input('Search bots and chats')
+search.setAttribute('aria-label','Search bots and chats')
+search.type = 'search'
+searchRow.dataset.tauriDragRegion = ''
+searchRow.append(icon('Search'), search)
+const brand = el('div','brand')
+brand.append(orb(),el('span','','Hermes'))
+const footer = el('footer','row')
+footer.append(el('span','','Rudraksh'), control('Settings', async () => {
+  const { settings } = await import('./settings')
+  settings(machines, agents, loadMachine)
+}))
+sidebar.append(searchRow,brand,roster,footer)
+const stage = el('main')
+const titlebar = el('header','row titlebar')
+titlebar.dataset.tauriDragRegion = ''
+const heading = el('h1')
+
+const body = el('section','chat-body')
+stage.append(titlebar,body)
+app.append(sidebar,stage)
+
+function icon(name: string) {
+  const paths: Record<string,string> = {
+    Search:'M17 17l5 5 M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
+    Settings:'M10 2h4l.6 2.5 2 .95 2.4-.8 2 3.5-1.8 2v3.7l1.8 2-2 3.5-2.4-.8-2 .95L14 22h-4l-.6-2.5-2-.95-2.4.8-2-3.5 1.8-2v-3.7L3 8.15l2-3.5 2.4.8 2-.95z M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+    'Attach image':'M20 11 11 20a6 6 0 0 1-8-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9',
+    'Hold to talk':'M9 5a3 3 0 1 1 6 0v7a3 3 0 1 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4',
+    Send:'M12 20V4m-7 7 7-7 7 7', Stop:'M6 6h12v12H6z'
+  }
+  const node = el('span','icon')
+  node.innerHTML = '<svg viewBox="0 0 24 24"><path d="'+paths[name]+'"/></svg>'
+  return node
+}
+function control(name: string, action: () => void) {
+  const item = button('',action)
+  item.setAttribute('aria-label',name)
+  item.title = name
+  item.append(icon(name))
+  return item
+}
+
+const rows = new Map<string,HTMLButtonElement>()
+function updateRow(agent: Agent) {
+  if (!machines.includes(agent.machine)) return
+  let row = rows.get(agent.key)
+  if (!row) {
+    row = button('', () => openChat(agent),'contact')
+    row.title = machineLabel(agent.machine)
+    row.append(orb(agent.company),el('span'),el('time'),el('small'),dot('unread'))
+    rows.set(agent.key,row)
+    groups.get(row.title)!.group.append(row)
+  }
+  row.toggleAttribute('data-working',agent.working)
+  if (activeAgent === agent.key) stage.toggleAttribute('data-working',agent.working)
+  row.dataset.selected = String(activeAgent === agent.key)
+  row.children[1].textContent = agent.title
+  row.children[2].textContent = agent.time ? time(agent.time) : ''
+  row.children[3].textContent = agent.last.slice(0,160).replace(/[*`]/g,'') || agent.description
+  const unread = agent.unread || Boolean(thread(agent).prompts?.length)
+  row.children[4].toggleAttribute('hidden',!unread)
+  row.classList.toggle('unread',unread)
+  filter(agent)
+}
+function filter(agent: Agent) {
+  const q = search.value.trim().toLowerCase()
+  rows.get(agent.key)!.hidden = !!q && !matches.has(agent.key) && ![agent.title,agent.last,agent.profile].some(v => v.toLowerCase().includes(q))
+    && !thread(agent).history?.some(v => content(v).toLowerCase().includes(q))
+}
+const matches = new Set<string>()
+let searchTimer = 0
+search.oninput = () => {
+  matches.clear()
+  agents.forEach(filter)
+  clearTimeout(searchTimer)
+  const q = search.value.trim()
+  if (q.length < 2) return
+  searchTimer = window.setTimeout(() => {
+    for (const agent of agents) if (rows.get(agent.key)?.hidden && !thread(agent).history) {
+      void rest(agent.machine,'/api/sessions/search',agent.profile,'GET',undefined,{ q }).then(result => {
+        if (search.value.trim() !== q || !agents.includes(agent)) return
+        if (list(result.results ?? result.matches ?? result.sessions).some(hit =>
+          !hit.session_id || hit.session_id === agent.stored)) {
+          matches.add(agent.key)
+          filter(agent)
+        }
+      }).catch(() => {})
+    }
+  },300)
+}
+
+app.onkeydown = event => {
+  if (event.key !== 'Escape' || event.defaultPrevented) return
+  const open = app.querySelectorAll('details[open]')
+  if (open.length) {
+    for (const fold of open) fold.removeAttribute('open')
+  } else if (search.value) {
+    search.value = ''
+    search.dispatchEvent(new Event('input'))
+  }
+}
+
+async function loadMachine(machine: Machine) {
+  const { offline } = groups.get(machineLabel(machine))!
+  for (const agent of agents.slice()) {
+    if (machines.includes(agent.machine)) continue
+    rows.get(agent.key)?.remove()
+    rows.delete(agent.key)
+    threads.delete(agent.key)
+    drafts.delete(agent.key)
+    agents.splice(agents.indexOf(agent),1)
+    if (activeAgent === agent.key) {
+      leaveChat?.()
+      threadRefresh = leaveChat = undefined
+      activeAgent = ''
+      titlebar.replaceChildren()
+      body.replaceChildren()
+    }
+  }
+  try {
+    const result = await rpc(machine,'profiles.list',{include_sessions:true})
+    if (!machines.includes(machine)) return
+    offline.hidden = true
+    for (const data of list(result.profiles)) {
+      if (!str(data.name)) continue
+      const next = hydrate(machine,data)
+      const old = findAgent(next.key)
+      const agent = old ? Object.assign(old,next) : next
+      if (!old) agents.push(agent)
+      updateRow(agent)
+      if (!activeAgent) openChat(agent)
+      if (agent.stored) void loadApprovals(agent)
+    }
+  } catch (error) {
+    if (!machines.includes(machine)) return
+    offline.hidden = false
+    if (!activeAgent) body.replaceChildren(el('p','muted',errorText(error)))
+  }
+}
+function refresh(agent: Agent) {
+  updateRow(agent)
+  if (activeAgent === agent.key) threadRefresh?.()
+}
+const promptId = (item: Data) => str(item.prompt_id ?? item.request_id ?? item.id)
+function addPrompt(state: Thread, item: Data) {
+  const prompts = state.prompts ??= []
+  const id = promptId(item)
+  if (!id) return
+  const existing = prompts.find(value => promptId(value) === id)
+  if (!existing) prompts.push(item)
+  else Object.assign(existing,item)
+}
+function dismiss(agent: Agent, id: string) {
+  const state = thread(agent)
+  state.prompts = (state.prompts || []).filter(item => promptId(item) !== id)
+  refresh(agent)
+}
+
 async function loadApprovals(agent: Agent) {
+  const state = thread(agent)
+  const before = state.prompts ??= []
   try {
     const result = await rpc(agent.machine, 'approval.pending', { profile: agent.profile, session_id: agent.stored })
-    thread(agent).prompts = list(result.approvals ?? result.pending)
-    if (current === 'Home') render('Home')
+    if (before !== state.prompts) return
+    for (const item of list(result.approvals ?? result.pending)) addPrompt(state,item)
+    refresh(agent)
   } catch { /* The snapshot will restore prompts when this thread opens. */ }
 }
-
-function taskState(task?: Data) {
-  if (!task) return ''
-  if (task.status === 'running') return 'Working'
-  if (task.status === 'blocked' || task.status === 'review') return 'Waiting on RA'
-  if (task.status === 'done') return 'Done'
-  return 'Queued'
-}
-function tasksFor(agent: Agent) {
-  return (boardTasks.get(machineId(agent.machine)) || []).filter(task => task.assignee === agent.profile)
-    .sort((a, b) => number(b.created_at) - number(a.created_at))
-}
-function time(seconds: number) { return new Date(seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
-
-function contact(agent: Agent) {
-  const wrap = el('div', 'contact-wrap')
-  const item = button('', () => openChat(agent), 'contact')
-  item.dataset.selected = String(current === 'Chat' && activeAgent === agent.key)
-  const status = el('div', 'contact-status')
-  const task = tasksFor(agent)[0]
-  status.append(el('strong', '', agent.title), el('small', '', agent.working ? 'Working' :
-    task ? taskState(task) + ' / ' + str(task.title) : agent.last || agent.description || 'Open chat'))
-  const meta = el('div', 'contact-meta')
-  if (agent.time) meta.append(el('time', '', time(agent.time)))
-  if (agent.working || agent.unread) meta.append(dot(agent.working ? 'working' : 'unread'))
-  if (routineCache.get(agent.key)?.some(job => job.enabled !== false)) meta.append(el('small', '', '↻'))
-  item.append(orb(agent.company), status, meta)
-  const assign = button('+', () => assignmentDialog(agent), 'contact-action icon-button')
-  assign.setAttribute('aria-label', 'Assign task to ' + agent.title)
-  wrap.append(item, assign)
-  return wrap
-}
-
-function redrawSidebar() {
-  const query = searchBox.value.trim().toLowerCase()
-  nav.replaceChildren(...(['Home', 'Agents', 'Connections', 'Routines'] as const).map((screen, index) => {
-    const item = button(['⌂', '◎', '↗', '▦'][index] + '  ' + screen, () => render(screen), 'nav')
-    item.dataset.selected = String(current === screen)
-    if (current === screen) item.setAttribute('aria-current', 'page')
-    return item
-  }))
-  settingsButton.dataset.selected = String(current === 'Settings')
-  const pinned = agents.find(agent => !agent.machine.ssh && agent.profile === 'default')
-  machineTree.replaceChildren()
-  if (!query && pinned) machineTree.append(contact(pinned))
-  machineTree.append(el('h2', 'section-label', 'Machines'))
-  for (const machine of machines) {
-    const id = machineId(machine)
-    const shown = agents.filter(agent => machineId(agent.machine) === id &&
-      (!query ? agent !== pinned : [agent.title, agent.description, agent.last].some(value => value.toLowerCase().includes(query))))
-    if (query && !shown.length) continue
-    const group = el('details', 'machine')
-    group.open = expanded.get(id) ?? true
-    group.addEventListener('toggle', () => expanded.set(id, group.open))
-    const summary = el('summary', 'row')
-    summary.append(dot(connected.has(id) ? 'connected' : 'offline'), el('span', '', machineLabel(machine)))
-    const add = button('+', () => newAgent(machines, machine, () => void loadMachine(machine)), 'icon-button')
-    add.setAttribute('aria-label', 'New agent on ' + machineLabel(machine))
-    summary.append(add)
-    group.append(summary, ...shown.map(contact))
-    machineTree.append(group)
-  }
-  const header = el('div', 'row section-label', 'Rooms')
-  const add = button('+', showNewRoom, 'icon-button')
-  add.setAttribute('aria-label', 'New room')
-  header.append(add)
-  roomList.replaceChildren(header, ...rooms.filter(room => room.name.toLowerCase().includes(query))
-    .map(room => button(room.name, () => openRoom(room), 'room-row')))
-}
-
-function render(view: Screen) {
-  current = view
-  threadRefresh = undefined
-  redrawSidebar()
-  if (view === 'Chat') {
-    const selected = findAgent(activeAgent)
-    const room = rooms.find(item => item.key === activeRoom)
-    if (selected) { showChat(selected); return }
-    if (room) { showRoom(room); return }
-  }
-  const add = view === 'Agents' ? button('+ New agent', () => newAgent(machines, machines[0], () => {
-    for (const machine of machines) void loadMachine(machine)
-  }), 'primary') : view === 'Connections' ? button('+ Computer', connectComputer) :
-    view === 'Home' ? button('Assign', chooseAssignment) : undefined
-  const { section, body } = panel(view, add)
-  stage.replaceChildren(section)
-  if (view === 'Home') {
-    const target = el('div', 'narrow')
-    target.append(el('h2', '', 'Needs you'))
-    const count = agents.reduce((sum, agent) => sum + (thread(agent).prompts?.length || 0), 0)
-    target.append(el('p', 'muted', count ? count + ' decisions waiting' : 'No decisions waiting.'))
-    for (const agent of agents) for (const prompt of thread(agent).prompts || []) target.append(approvalCard(agent, prompt))
-    body.append(target)
-  }
-  if (view === 'Agents') {
-    const target = el('div', 'narrow')
-    for (const agent of agents) {
-      const row = el('div', 'agent-row row')
-      row.append(orb(agent.company), el('strong', '', agent.title),
-        el('small', '', agent.description || machineLabel(agent.machine)),
-        button('Chat', () => openChat(agent)), button('Assign', () => assignmentDialog(agent)))
-      target.append(row)
-    }
-    if (!agents.length) target.append(el('p', 'muted', 'No connected agents.'), button('Connections', () => render('Connections')))
-    body.append(target)
-  }
-  if (view === 'Connections') void renderConnections(body, machines, () => render('Settings'))
-  if (view === 'Routines') void showCalendar(body)
-  if (view === 'Settings') void renderSettings(body, machines, setPainted)
-}
-
-function connectComputer() {
-  machineDialog(machine => {
-    machines = [{}, machine]
-    localStorage.setItem('desk.ssh', machine.ssh!)
-    localStorage.setItem('desk.sshIdentity', machine.identity || '')
-    void loadMachine(machine)
-    render('Connections')
-  })
-}
-function setPainted(painted: boolean) {
-  app.dataset.painted = String(painted)
-  localStorage.setItem('desk.painted', String(painted))
-}
-function content(value: Data) {
-  return str(value.content) || str(value.text) || list(value.content).map(part => str(part.text)).filter(Boolean).join('\n')
-}
-
-function openChat(agent: Agent) {
-  activeAgent = agent.key
-  activeRoom = ''
-  if (!openAgents.includes(agent.key)) openAgents.push(agent.key)
-  agent.unread = false
-  render('Chat')
-}
-function openRoom(room: Room) { activeRoom = room.key; activeAgent = ''; render('Chat') }
 
 async function ensureThread(agent: Agent, create = false, refresh = false) {
   const state = thread(agent)
@@ -261,64 +239,67 @@ async function ensureThread(agent: Agent, create = false, refresh = false) {
   if (!refresh && state.runtime) return
   if (!agent.stored && !create) { state.history ??= []; return }
   state.inflight = (async () => {
+    const before = state.prompts ??= []
     const args = { profile: agent.profile }
     const snapshot = agent.stored
       ? await rpc(agent.machine, 'session.resume', { ...args, session_id: agent.stored })
       : await rpc(agent.machine, 'session.create', { ...args, source: 'gui', title: 'Bot Chat',
           hidden: true, follow_profile_config: true, request_id: crypto.randomUUID() })
+    if (typeof snapshot.execution_generation === 'number') {
+      if (snapshot.execution_generation < (state.generation ?? 0) && state.runtime) return
+      state.generation = snapshot.execution_generation
+    }
     state.runtime = str(snapshot.session_id, state.runtime)
     agent.stored = str(snapshot.stored_session_id, agent.stored)
     if (Array.isArray(snapshot.messages)) state.history = list(snapshot.messages)
-    state.prompts = [
-      ...list(snapshot.prompts).filter(prompt => prompt.kind !== 'clarify'),
-      ...list(snapshot.open_requests).filter(request => request.method === 'clarify')
-        .map(request => ({ ...record(request.params), kind: 'clarify', request_id: request.id }))
-    ]
+    if (before === state.prompts) {
+      for (const prompt of list(snapshot.prompts)) addPrompt(state,prompt)
+      for (const request of list(snapshot.open_requests)) if (request.method === 'clarify')
+        addPrompt(state,{...record(request.params),kind:'clarify',request_id:request.id})
+    }
     agent.working = snapshot.running === true
+    updateRow(agent)
     if (!state.runtime && !preview) throw new Error('Hermes did not return a thread.')
   })()
   try { await state.inflight } finally { state.inflight = undefined }
 }
-async function getRoutines(agent: Agent, refresh = false) {
-  if (routineCache.has(agent.key) && !refresh) return routineCache.get(agent.key)!
-  const data: unknown = await rest(agent.machine, '/api/cron/jobs', agent.profile)
-  const jobs = list(Array.isArray(data) ? data : record(data).jobs)
-  routineCache.set(agent.key, jobs)
-  redrawSidebar()
-  return jobs
-}
-async function loadBoard(machine: Machine, refresh = false) {
-  const id = machineId(machine)
-  if (boardTasks.has(id) && !refresh) return
-  try {
-    const result = await rest(machine, '/api/plugins/kanban/board')
-    boardTasks.set(id, list(result.columns).flatMap(column => list(column.tasks)))
-    redrawSidebar()
-    threadRefresh?.()
-  } catch { /* The board plugin is optional on a Hermes host. */ }
-}
-
 function approvalCard(agent: Agent, data: Data) {
   const card = el('div', 'card approval')
-  card.append(el('strong', '', agent.title), el('p', '', str(data.question || data.description || data.command, 'A decision is waiting.')))
+  const request = el('div','row')
+  request.append(orb(agent.company),el('p','',str(data.question || data.description || data.command,'Allow this action?')))
+  card.append(request)
+  if (data.command && (data.description || data.question)) card.append(el('pre','',str(data.command)))
   const actions = el('div', 'row actions')
   const error = el('small', 'muted')
+  if (data.kind !== 'clarify' && promptId(data)) {
+    void rpc(agent.machine,'approval.received',{profile:agent.profile,session_id:thread(agent).runtime || agent.stored,
+      request_id:promptId(data)}).catch(() => { error.textContent = 'Could not confirm receipt. Check the connection.' })
+  }
   async function answer(choice: string) {
-    const id = str(data.prompt_id ?? data.request_id ?? data.id)
+    const id = promptId(data)
     if (!id) { error.textContent = 'Hermes did not include a request ID.'; return }
     actions.inert = true
     try {
       await ensureThread(agent)
       const session = thread(agent).runtime || str(data.session_id) || agent.stored
-      await rpc(agent.machine, 'approval.respond', { profile: agent.profile, session_id: session, prompt_id: id, choice })
-      const state = thread(agent)
-      state.prompts = (state.prompts || []).filter(prompt => str(prompt.prompt_id ?? prompt.request_id ?? prompt.id) !== id)
-      card.remove()
-      if (current === 'Home') render('Home')
+      const generation = data.execution_generation ?? thread(agent).generation
+      const scope = { profile:agent.profile, session_id:session }
+      const result = data.kind === 'clarify'
+        ? await rpc(agent.machine,'clarify.respond',{...scope,execution_generation:generation,prompt_id:id,answer:choice})
+        : await rpc(agent.machine,'approval.respond',generation == null ? {...scope,request_id:id,choice}
+          : {...scope,execution_generation:generation,prompt_id:id,choice})
+      if (result.ok === false || result.resolved === 0) throw new Error(str(result.error,'Hermes could not record this choice.'))
+      dismiss(agent,id)
     } catch (failure) { error.textContent = errorText(failure) }
     finally { actions.inert = false }
   }
-  if (data.kind === 'clarify') {
+  if (data.kind === 'clarify' && data.prompt_id) {
+    const response = input('Your answer')
+    const choices = Array.isArray(data.choices) ? data.choices.map(v => str(v)).filter(Boolean) : []
+    if (choices.length) card.append(el('p','muted',choices.join(', ')))
+    card.append(response)
+    actions.append(button('Answer', () => void answer(response.value.trim()),'primary'))
+  } else if (data.kind === 'clarify') {
     const controls = list(data.questions).map(question => {
       const control = input('Your answer')
       card.append(field(str(question.question, 'Question'), control))
@@ -329,195 +310,140 @@ function approvalCard(agent: Agent, data: Data) {
       try {
         await answerClarification(agent.machine, str(data.request_id), Object.fromEntries(
           controls.map(([id, control]) => [id, control.value.trim() || null])))
-        thread(agent).prompts = (thread(agent).prompts || []).filter(prompt => prompt !== data)
-        card.remove()
-        if (current === 'Home') render('Home')
+        dismiss(agent,promptId(data))
       } catch (failure) { error.textContent = errorText(failure) }
       finally { actions.inert = false }
     }, 'primary'))
-    else actions.append(button('Open chat', () => openChat(agent)))
+    else error.textContent = 'Hermes sent no questions.'
   } else actions.append(button('Allow', () => void answer('once'), 'primary'), button('Deny', () => void answer('deny')))
   card.append(actions, error)
   return card
 }
 
-function chooseAssignment() {
-  if (!agents.length) { render('Agents'); return }
-  let selected = agents[0]
-  const choose = picker('Agent', agents.map(agent => [agent.key, agent.title]), selected.key, key => {
-    selected = findAgent(key) || selected
-  })
-  const root = dialog('Assign a task', [field('Agent', choose), button('Continue', () => {
-    root.close(); assignmentDialog(selected)
-  }, 'primary')])
-}
 
-function assignmentDialog(agent: Agent, initial = '') {
-  const text = el('textarea')
-  text.value = initial
-  text.placeholder = 'What should this agent do?'
-  const repeat = repeatFields()
-  const status = el('p', 'muted')
-  const key = crypto.randomUUID()
-  const assign = button('Assign', async () => {
-    const prompt = text.value.trim()
-    if (!prompt) { status.textContent = 'Enter a task.'; return }
-    assign.disabled = true
-    try {
-      const schedule = repeat.rule()
-      const result = await createAssignment(agent.machine, agent.profile, prompt, schedule, key)
-      if (schedule) void getRoutines(agent, true)
-      else {
-        const task = record(result.task)
-        const id = machineId(agent.machine)
-        if (task.id) boardTasks.set(id, [task, ...(boardTasks.get(id) || [])])
-        void loadBoard(agent.machine, true)
-      }
-      if (result.warning) {
-        status.textContent = 'Task queued. Hermes reports that its dispatcher is unavailable.'
-        return
-      }
-      root.close()
-      openChat(agent)
-    } catch (error) { status.textContent = errorText(error) }
-    finally { assign.disabled = status.textContent.startsWith('Task queued.') }
-  }, 'primary')
-  const root = dialog('Assign to ' + agent.title, [field('Task', text), repeat.root, status, assign])
-}
-
-function messageLine(agent: Agent, value: Data) {
-  const user = value.role === 'user'
-  const failed = value.display_kind === 'failed_turn'
-  const row = el('article', 'message ' + (user ? 'user' : failed ? 'failed' : 'agent'))
-  if (!user && !failed) row.append(orb(agent.company))
-  const body = el('div', 'message-content')
-  const duration = number(value.duration ?? value.duration_s ?? record(value.display_metadata).duration_s)
-  if (!user && duration > 0) {
-    const details = el('details', 'worked')
-    details.append(el('summary', '', 'Worked for ' + Math.round(duration) + 's'))
-    details.append(el('small', '', list(value.tool_calls).map(row => str(row.name)).filter(Boolean).join(', ') || 'Turn completed'))
-    body.append(details)
-  }
-  body.append(el('p', '', failed ? 'Hermes didn’t process this message.' : content(value)))
-  row.append(body)
-  return row
-}
-
-function showChat(agent: Agent) {
-  const { section, body } = panel('Chat')
-  const header = section.querySelector('header')!
-  header.className = 'pane-tabstrip'
-  header.replaceChildren(...openAgents.map(findAgent).filter((item): item is Agent => Boolean(item)).map(item => {
-    const pill = el('div', 'tab row')
-    pill.dataset.selected = String(agent.key === item.key)
-    const select = button(item.title, () => openChat(item))
-    select.prepend(orb(item.company))
-    const close = button('×', () => {
-      const index = openAgents.indexOf(item.key)
-      openAgents.splice(index, 1)
-      const next = findAgent(openAgents[Math.min(index, openAgents.length - 1)])
-      if (activeAgent === item.key && next) openChat(next)
-      else if (activeAgent === item.key) render('Agents')
-      else render('Chat')
-    }, 'tab-close')
-    close.setAttribute('aria-label', 'Close ' + item.title)
-    pill.append(select, close)
-    return pill
-  }))
-  body.className = 'chat-body'
+function openChat(agent: Agent) {
+  if (activeAgent === agent.key) return
+  leaveChat?.()
+  const previous = rows.get(activeAgent)
+  if (previous) previous.dataset.selected = 'false'
+  activeAgent = agent.key
+  agent.unread = false
+  updateRow(agent)
+  heading.textContent = agent.title
+  titlebar.replaceChildren(orb(agent.company),heading)
   const messages = el('div', 'messages')
   const conversation = el('div', 'conversation')
   conversation.append(messages)
   const controls = el('div', 'composer')
   const text = el('textarea')
   text.setAttribute('aria-label', 'Message ' + agent.title)
-  text.placeholder = 'Message ' + agent.title
+  text.placeholder = "What's next?"
   text.value = drafts.get(agent.key) || ''
   text.addEventListener('input', () => drafts.set(agent.key, text.value))
   const status = el('p', 'composer-status muted')
-  let effort = ''
-  let model = ''
-  let provider = ''
+  const state = thread(agent)
+  const model = modelPicker(agent.profile)
+  const ready = model.load(agent.machine).then(() => {
+    if (state.model && [...model.menu.options].some(o => o.value === state.model)) model.menu.value = state.model
+  })
+  model.menu.onchange = () => { state.model = model.menu.value }
   let attachment: File | undefined
   const filePicker = el('input')
   filePicker.type = 'file'
   filePicker.accept = 'image/png,image/jpeg,image/webp'
   filePicker.hidden = true
-  const attach = button('+', () => filePicker.click())
-  attach.setAttribute('aria-label', 'Attach image')
+  const attach = control('Attach image', () => filePicker.click())
   filePicker.addEventListener('change', () => {
     const file = filePicker.files?.[0]
     if (file && file.size <= 5 * 1024 * 1024) {
       attachment = file
       status.textContent = 'Attached ' + file.name
-    } else if (file) status.textContent = 'Choose an image under 5 MB.'
+      text.focus()
+    } else if (file) {
+      attachment = undefined
+      status.textContent = 'Choose an image under 5 MB.'
+    }
     filePicker.value = ''
   })
-  const modelMenu = button('Model', async () => {
-    try {
-      const info = await rest(agent.machine, '/api/model/info', agent.profile)
-      const control = input('Model ID', model || str(info.model))
-      provider = str(info.provider)
-      const choice = dialog('Model for the next message', [field('Model ID', control),
-        el('small', 'muted', str(info.provider)), button('Use model', () => {
-          model = control.value.trim(); modelMenu.textContent = model || 'Model'; choice.close()
-        }, 'primary')])
-    } catch (error) { status.textContent = errorText(error) }
-  })
-  const state = thread(agent)
   const composeRow = el('div', 'row composer-actions')
+  const draw = timeline(conversation,messages)
+  const prompts = el('div','prompts')
+  const live = el('article','live')
+  const work = el('details','worked')
+  const summary = el('summary')
+  work.append(summary)
+  const reply = el('div')
+  live.append(work,reply)
+  let painted = ''
+  let drawn: Data[] | undefined
+  let timer = 0
+  function tick() {
+    if (!live.isConnected || !agent.working) return
+    summary.textContent = 'Working for '+Math.floor((performance.now()-state.started!)/1000)+'s'
+    timer = window.setTimeout(tick,1000)
+  }
+  conversation.append(live,prompts)
+  const cards = new Map<Data,HTMLElement>()
   const updateMessages = () => {
     if (!messages.isConnected) return
-    const previousBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 100
-    const shown = (state.history || []).filter(message => ['assistant', 'user'].includes(str(message.role)) || message.display_kind === 'failed_turn')
-      .filter(message => Boolean(content(message)) || message.display_kind === 'failed_turn')
-    messages.replaceChildren(...shown.map((message, index) => {
-      const row = messageLine(agent, message)
-      if (message.display_kind === 'failed_turn' && index === shown.length - 1) {
-        const last = shown.slice(0, index).reverse().find(item => item.role === 'user')
-        if (last) row.append(button('Retry', () => { text.value = content(last); text.focus() }))
+    const pinned = conversation.scrollHeight-conversation.clientHeight-conversation.scrollTop < 90
+    const pending = state.prompts || []
+    for (const [item,card] of cards) if (!pending.includes(item)) { cards.delete(item); card.remove() }
+    for (const item of pending) if (!cards.has(item)) {
+      const card = approvalCard(agent,item)
+      cards.set(item,card)
+      prompts.append(card)
+    }
+    if (drawn !== state.history) {
+      drawn = state.history
+      draw(drawn || [],drawn?.at(-1)?.role === 'user' && agent.working)
+    }
+    if (live.hidden === agent.working || !send.dataset.mode) {
+      live.hidden = !agent.working
+      const mode = agent.working ? 'Stop' : 'Send'
+      send.dataset.mode = send.title = mode
+      send.setAttribute('aria-label',mode)
+      send.replaceChildren(icon(mode))
+      clearTimeout(timer)
+      if (agent.working) {
+        state.started ??= performance.now()
+        tick()
+      } else {
+        work.replaceChildren(summary)
+        work.open = false
       }
-      return row
-    }))
-    for (const prompt of state.prompts || []) messages.append(approvalCard(agent, prompt))
-    for (const task of tasksFor(agent)) {
-      const card = el('div', 'card task')
-      card.append(el('strong', '', str(task.title)), el('small', '', taskState(task)))
-      if (task.latest_summary) card.append(el('p', '', str(task.latest_summary)))
-      messages.append(card)
     }
-    for (const routine of routineCache.get(agent.key) ?? []) {
-      if (String(routine.deliver).startsWith('bot-chat')) {
-        messages.append(button('↻ ' + str(routine.name, 'Routine'), () =>
-          routineEditor(agent.machine, agent.profile, routine, () => { void getRoutines(agent, true).then(updateMessages) }), 'routine-link'))
-      }
+    for (const step of (state.steps || []).slice(work.childElementCount-1))
+      work.append(el('div','',str(step.name)))
+    if (painted !== (state.partial || '')) {
+      painted = state.partial || ''
+      reply.replaceChildren(markdown(painted))
     }
-    if (agent.working) {
-      const streaming = el('p', 'live-message', state.partial || '')
-      streaming.dataset.liveMessage = ''
-      messages.append(streaming)
-      const working = el('div', 'working-label row')
-      working.append(dot('working'), el('span', '', agent.title + ' is working'))
-      messages.append(working)
-    }
-    if (previousBottom) conversation.scrollTop = conversation.scrollHeight
+    if (pinned) conversation.scrollTop = conversation.scrollHeight
   }
-  threadRefresh = updateMessages
-  const send = button('Send', async () => {
+  const send = control('Send', async () => {
+    if (agent.working) {
+      send.disabled = true
+      try {
+        await ensureThread(agent)
+        const stopped = await rpc(agent.machine,'session.interrupt',{profile:agent.profile,session_id:state.runtime,
+          execution_generation:state.generation})
+        if (stopped.ok === false) throw new Error('Hermes could not stop the turn.')
+        if (agent.working) finish(agent,state.partial || 'Stopped.')
+      } catch (error) { status.textContent = errorText(error) }
+      finally { send.disabled = false }
+      return
+    }
     const prompt = text.value.trim()
-    if (!prompt || send.disabled) return
-    send.disabled = true
+    if (!prompt || send.disabled || state.submitting) return
+    state.submitting = send.disabled = true
     status.textContent = ''
     try {
       await ensureThread(agent, true)
-      let modelOverride: Data = {}
-      if (model || effort) {
-        const info = model ? {} : await rest(agent.machine, '/api/model/info', agent.profile)
-        const selected = model || str(info.model)
-        if (!selected) throw new Error('Select a model before changing the effort.')
-        modelOverride = { model_override: { model: selected, provider: provider || str(info.provider) || undefined,
-          reasoning: effort || undefined } }
-      }
+      await ready
+      const choice = model.selected() || model.current()
+      const modelOverride = choice ? {model_override:{...choice,reasoning:state.effort || 'medium'}} : {}
+      let attachments: Data[] | undefined = state.generation == null ? undefined : []
       if (attachment) {
         const file = attachment
         const base64 = await new Promise<string>((resolve, reject) => {
@@ -530,273 +456,213 @@ function showChat(agent: Agent) {
           profile: agent.profile, session_id: state.runtime, filename: file.name, content_base64: base64
         })
         if (attached.attached !== true && !preview) throw new Error('Hermes could not attach the image.')
-        attachment = undefined
+        if (attached.path && attached.mime) attachments = [{path:attached.path,mime:attached.mime}]
       }
-      const result = await rpc(agent.machine, 'prompt.submit', {
-        profile: agent.profile, session_id: state.runtime || 'preview', text: prompt,
-        submission_id: crypto.randomUUID(), queued: true, surface: 'desktop',
-        ...modelOverride
-      })
-      state.history = [...(state.history || []), { role: 'user', content: prompt }]
-      text.value = ''
-      drafts.delete(agent.key)
+      const history = state.history || []
+      state.history = [...history, { role:'user', content:prompt }]
       agent.working = true
-      agent.last = prompt
-      agent.time = Date.now() / 1000
-      status.textContent = result.status === 'queued' ? 'Queued' : ''
-      updateMessages()
-      redrawSidebar()
+      state.started = performance.now()
+      refresh(agent)
+      try {
+        const receipt = await rpc(agent.machine, 'prompt.submit', {
+          profile: agent.profile, session_id: state.runtime, text: prompt,
+          submission_id: crypto.randomUUID(), queued: true, surface: 'desktop', attachments, ...modelOverride
+        })
+        if (typeof receipt.execution_generation === 'number') state.generation = Math.max(state.generation ?? 0,receipt.execution_generation)
+        attachment = undefined
+        if (agent.working && (receipt.voice_stopped || receipt.status === 'terminal' || receipt.status === 'unknown')) {
+          if (receipt.status === 'unknown') status.textContent = 'Delivery uncertain. Check the chat before resending.'
+          finish(agent,'')
+        }
+      } catch (error) {
+        state.history = history
+        agent.working = false
+        state.started = undefined
+        refresh(agent)
+        throw error
+      }
+      if (text.value.trim() === prompt && (!drafts.has(agent.key) || drafts.get(agent.key)?.trim() === prompt)) {
+        text.value = ''
+        drafts.delete(agent.key)
+      }
+      if (agent.working && !state.partial) {
+        agent.last = prompt
+        agent.time = Date.now()/1000
+        updateRow(agent)
+      }
     } catch (error) { status.textContent = errorText(error) }
-    finally { send.disabled = false }
-  }, 'primary')
-  const voice = button('Mic', () => {}, 'mic')
-  voice.setAttribute('aria-label', 'Hold to talk')
-  let stopVoice: Promise<() => Promise<string>> | undefined
+    finally { state.submitting = send.disabled = false }
+  })
+  const voice = control('Hold to talk', () => {})
+  let stopVoice: ReturnType<typeof recordVoice> | undefined
   const startVoice = () => {
     if (stopVoice) return
     voice.dataset.recording = 'true'
     stopVoice = recordVoice(agent.machine, agent.profile)
-    void stopVoice.catch(error => { status.textContent = errorText(error) })
+    const pending = stopVoice
+    void pending.catch(error => {
+      if (stopVoice === pending) { stopVoice = undefined; delete voice.dataset.recording }
+      status.textContent = errorText(error)
+    })
   }
-  const finishVoice = async () => {
+  const finishVoice = async (cancel = false) => {
     const stopping = stopVoice
     if (!stopping) return
     stopVoice = undefined
     delete voice.dataset.recording
     try {
-      const transcript = await (await stopping)()
+      const transcript = await (await stopping)(cancel)
+      if (cancel || !text.isConnected) return
       text.value = [text.value.trim(), transcript].filter(Boolean).join(' ')
       if (text.value) drafts.set(agent.key, text.value)
       text.focus()
     } catch (error) { status.textContent = errorText(error) }
   }
+  leaveChat = () => {
+    clearTimeout(timer)
+    void finishVoice(true)
+  }
+  voice.addEventListener('blur', () => void finishVoice())
   voice.addEventListener('pointerdown', event => { voice.setPointerCapture(event.pointerId); startVoice() })
   voice.addEventListener('pointerup', () => void finishVoice())
-  voice.addEventListener('pointercancel', () => void finishVoice())
-  voice.addEventListener('keydown', event => { if (event.code === 'Space') { event.preventDefault(); startVoice() } })
-  voice.addEventListener('keyup', event => { if (event.code === 'Space') void finishVoice() })
+  voice.addEventListener('pointercancel', () => void finishVoice(true))
+  voice.addEventListener('keydown', event => {
+    if (event.code === 'Escape') void finishVoice(true)
+    if (event.code === 'Space' || event.code === 'Enter') { event.preventDefault(); startVoice() }
+  })
+  voice.addEventListener('keyup', event => { if (event.code === 'Space' || event.code === 'Enter') void finishVoice() })
   text.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && attachment) {
+      attachment = undefined
+      status.textContent = ''
+      event.preventDefault()
+    }
     if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
     event.preventDefault()
-    if (event.ctrlKey || event.metaKey) assignmentDialog(agent, text.value)
-    else send.click()
+    if (!agent.working) send.click()
   })
-  composeRow.append(attach, filePicker, button('Repeat', () => assignmentDialog(agent, text.value)), modelMenu,
-    picker('Effort', [['', 'Default effort'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], effort, next => { effort = next }),
-    voice, button('Assign', () => assignmentDialog(agent, text.value)), send)
+  composeRow.append(attach,filePicker,model.menu,
+    picker('Effort', [['low','Low'],['medium','Med'],['high','High']], state.effort || 'medium', next => { state.effort = next }),
+    voice,send)
   controls.append(text, composeRow, status)
-  body.append(conversation, controls)
-  stage.replaceChildren(section)
+  body.replaceChildren(conversation,controls)
+  threadRefresh = updateMessages
   updateMessages()
-  if (!state.history && agent.stored) status.textContent = 'Opening chat...'
-  void ensureThread(agent).then(() => { if (status.textContent === 'Opening chat...') status.textContent = ''; updateMessages() })
-    .catch(error => { status.textContent = errorText(error); status.append(button('Retry', () => render('Chat'))) })
-  void loadBoard(agent.machine)
-  void getRoutines(agent).then(updateMessages).catch(() => {})
+  void ensureThread(agent).then(updateMessages).catch(error => { status.textContent = errorText(error) })
 }
 
-function showNewRoom() {
-  let machine = machines[0]
-  const name = input('Room name')
-  const members = el('fieldset')
-  const status = el('p', 'muted')
-  const refresh = () => {
-    members.replaceChildren(el('legend', '', 'Agents'))
-    for (const agent of agents.filter(agent => machineId(agent.machine) === machineId(machine))) {
-      const check = el('input')
-      check.type = 'checkbox'
-      check.value = agent.profile
-      members.append(field(agent.title, check))
-    }
-  }
-  const create = button('Create room', async () => {
-    const names = [...members.querySelectorAll<HTMLInputElement>('input:checked')].map(item => item.value)
-    if (names.length < 2 || !name.value.trim()) { status.textContent = 'Name the room and pick at least two agents.'; return }
-    create.disabled = true
-    try {
-      const id = crypto.randomUUID()
-      const result = await rpc(machine, 'groups.create', { room_id: id, name: name.value.trim(),
-        members: names.map(profile => ({ profile, member_id: profile })) })
-      const room = { id: str(record(result.room).room_id, id), name: name.value.trim(), machine, key: machineId(machine) + ':' + id }
-      rooms.push(room)
-      root.close()
-      openRoom(room)
-    } catch (error) { status.textContent = errorText(error) }
-    finally { create.disabled = false }
-  }, 'primary')
-  const choice = picker('Computer', machines.map(item => [machineId(item), machineLabel(item)]), machineId(machine), key => {
-    machine = machines.find(item => machineId(item) === key) || machines[0]; refresh()
-  })
-  refresh()
-  const root = dialog('New room', [field('Name', name), field('Computer', choice), members, status, create])
-}
-
-function showRoom(room: Room) {
-  const { section, body } = panel(room.name)
-  const log = el('div', 'messages narrow')
-  const status = el('p', 'muted')
-  const text = el('textarea')
-  text.placeholder = 'Message ' + room.name
-  const read = async () => {
-    try {
-      const result = await rpc(room.machine, 'groups.log', { room_id: room.id, limit: 100 })
-      log.replaceChildren(...list(result.events).filter(event => str(event.kind).startsWith('message.')).map(event => {
-        const row = el('article', 'card')
-        row.append(el('strong', '', str(record(event.actor).display_name, str(event.kind) === 'message.user' ? 'You' : 'Agent')),
-          el('p', '', content(record(event.payload))))
-        return row
-      }))
-    } catch (error) { status.textContent = errorText(error) }
-  }
-  threadRefresh = () => void read()
-  const send = button('Send', async () => {
-    if (!text.value.trim()) return
-    send.disabled = true
-    try {
-      await rpc(room.machine, 'groups.send', { room_id: room.id, event_id: crypto.randomUUID(), payload: { text: text.value.trim() } })
-      text.value = ''
-      void read()
-    } catch (error) { status.textContent = errorText(error) }
-    finally { send.disabled = false }
-  }, 'primary')
-  const composer = el('div', 'composer room-composer')
-  composer.append(text, send, status)
-  body.append(log, composer)
-  stage.replaceChildren(section)
-  void read()
-}
-
-async function showCalendar(body: HTMLElement) {
-  const results = await Promise.all(agents.map(async agent => ({ agent, jobs: await getRoutines(agent, true).catch(() => []) })))
-  if (!body.isConnected) return
-  const week = el('div', 'calendar')
-  const now = new Date()
-  const start = new Date(now)
-  start.setDate(now.getDate() - (now.getDay() + 6) % 7)
-  start.setHours(0, 0, 0, 0)
-  const end = new Date(start)
-  end.setDate(start.getDate() + 7)
-  for (let day = 0; day < 7; day++) {
-    const date = new Date(start)
-    date.setDate(start.getDate() + day)
-    const column = el('section', 'card day')
-    column.append(el('h3', '', date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' })))
-    for (const { agent, jobs } of results) for (const job of jobs) {
-      for (const next of occurrences(job, start, end)) {
-        if (next.toDateString() !== date.toDateString()) continue
-        column.append(button(time(next.getTime() / 1000) + '  ' + str(job.name, agent.title), () =>
-          routineEditor(agent.machine, agent.profile, job, () => render('Routines')), 'routine-block'))
+export function handleFrame(machine: string, frame: Data) {
+  if (frame.method === 'disconnect') {
+    for (const agent of agents.filter(a => machineId(a.machine) === machine)) {
+      const state = thread(agent)
+      state.runtime = state.generation = state.partial = state.steps = state.started = undefined
+      state.prompts = []
+      agent.working = false
+      refresh(agent)
+      if (agent.key === activeAgent) {
+        const status = body.querySelector('.composer-status')
+        if (status) status.textContent = 'Disconnected. Send a message to reconnect.'
       }
     }
-    week.append(column)
+    return
   }
-  body.append(el('h2', '', 'This week'), week)
-  const editable = results.flatMap(({ agent, jobs }) => jobs.map(job => ({ agent, job })))
-  if (editable.length) {
-    const all = el('section', 'narrow')
-    all.append(el('h2', '', 'All routines'))
-    for (const { agent, job } of editable) all.append(button(agent.title + ' / ' + str(job.name), () =>
-      routineEditor(agent.machine, agent.profile, job, () => render('Routines')), 'routine-link'))
-    body.append(all)
-  }
-}
-
-searchBox.addEventListener('input', () => {
-  redrawSidebar()
-  window.clearTimeout(filterTimer)
-  const query = searchBox.value.trim()
-  const ticket = ++filterVersion
-  searchResults.replaceChildren()
-  if (query.length < 2) return
-  filterTimer = window.setTimeout(async () => {
-    const matches = await Promise.all(agents.map(async agent => {
-      const result = await rest(agent.machine, '/api/sessions/search', agent.profile, 'GET', undefined, { q: query }).catch(() => ({} as Data))
-      return { agent, rows: list(result.results ?? result.matches ?? result.sessions) }
-    }))
-    if (ticket !== filterVersion) return
-    for (const { agent, rows } of matches) for (const result of rows.slice(0, 2)) {
-      const title = str(result.snippet) || str(result.title, 'Matching message')
-      searchResults.append(button(agent.title + ' / ' + title, () => {
-        const stored = str(result.session_id || result.id)
-        if (stored && stored !== agent.stored) {
-          dialog('Past message from ' + agent.title, [el('p', '', title), button('Open current thread', () => openChat(agent))])
-        } else openChat(agent)
-      }, 'search-result'))
-    }
-  }, 300)
-})
-
-onGateway((machine, frame) => {
   const event = record(frame.params)
   const kind = str(event.type) || str(frame.method)
   const payload = record(event.payload ?? event.data ?? frame.params)
-  if (/^groups?\./.test(kind) || kind.startsWith('room.')) {
-    if (activeRoom) threadRefresh?.()
-    return
-  }
-  const sessionId = str(event.session_id || payload.session_id)
-  const agent = agents.find(item => machineId(item.machine) === machine && sessionId &&
-    (item.stored === sessionId || thread(item).runtime === sessionId))
+  if (/^(groups?|room)\./.test(kind)) return
+  const sessionId = str(event.session_id || payload.session_id || payload.stored_session_id)
+  const profile = str(event.profile || payload.profile)
+  const agent = agents.find(item => machineId(item.machine) === machine && (!profile || profile === item.profile) &&
+    (sessionId ? item.stored === sessionId || thread(item).runtime === sessionId : profile === item.profile))
   if (!agent) return
   const state = thread(agent)
+  const generation = event.execution_generation ?? payload.execution_generation
+  if (typeof generation === 'number') {
+    if (generation < (state.generation ?? 0)) return
+    state.generation = generation
+  }
   if (kind === 'clarify' && str(frame.id)) {
-    state.prompts = [...(state.prompts || []).filter(prompt => prompt.request_id !== frame.id),
-      { ...payload, kind: 'clarify', request_id: frame.id }]
-    if (current === 'Home') render('Home')
-  }
-  if (kind.includes('approval.request')) {
-    const id = str(payload.prompt_id ?? payload.request_id)
-    if (!(state.prompts || []).some(prompt => str(prompt.prompt_id ?? prompt.request_id) === id)) {
-      state.prompts = [...(state.prompts || []), payload]
-    }
-    if (current === 'Home') render('Home')
-  }
-  if (kind === 'message.start') {
-    agent.working = true
-    state.started = performance.now()
-    state.partial = ''
-  }
-  if (kind === 'message.delta') {
-    const chunk = str(payload.text)
-    if (!chunk) return
-    state.partial = (state.partial || '') + chunk
-    if (activeAgent === agent.key) {
-      const streaming = stage.querySelector('[data-live-message]')
-      if (streaming) streaming.textContent = state.partial
-    }
+    addPrompt(state,{...payload,kind:'clarify',request_id:frame.id})
+    refresh(agent)
     return
   }
-  if (kind === 'message.complete') {
-    const elapsed = state.started ? (performance.now() - state.started) / 1000 : 0
-    state.started = undefined
-    state.partial = ''
-    agent.working = false
-    agent.unread = activeAgent !== agent.key
-    refreshSettledThread(agent, elapsed)
+  if (kind === 'approval.request' || kind === 'clarify.request' || kind === 'approval') {
+    addPrompt(state,{...payload,kind:kind === 'clarify.request' ? 'clarify' : 'approval',
+      execution_generation:generation,prompt_id:promptId(payload) || promptId(event) || frame.id})
+    refresh(agent)
+    return
   }
-  if (kind === 'approval.cancelled') {
-    const id = str(payload.prompt_id || payload.request_id)
-    state.prompts = (state.prompts || []).filter(prompt => str(prompt.prompt_id || prompt.request_id) !== id)
-    if (current === 'Home') render('Home')
-  }
-  if (activeAgent === agent.key) threadRefresh?.()
-  redrawSidebar()
-})
-
-function refreshSettledThread(agent: Agent, elapsed: number) {
-  void ensureThread(agent, false, true).then(() => {
-    const state = thread(agent)
-    const last = state.history?.at(-1)
-    if (last) {
-      agent.last = content(last)
-      if (last.role === 'assistant' && elapsed > 0) last.duration_s = elapsed
+  if (kind === 'message.start' || kind === 'message.delta' || /^tool(?:_call)?[.](start|started|complete|completed|end)$/.test(kind)) {
+    agent.working = true
+    state.started ??= performance.now()
+    if (kind === 'message.delta') {
+      state.partial = (state.partial || '') + str(payload.text || payload.delta)
+      agent.last = state.partial
+      agent.unread = activeAgent !== agent.key
+      agent.time = Date.now()/1000
+    } else if (kind.startsWith('tool')) {
+      const name = str(payload.name || payload.tool_name || payload.tool || record(payload.function).name)
+      const id = str(payload.tool_call_id || payload.call_id || payload.id)
+      const steps = state.steps ??= []
+      if (name && !steps.some(step => id ? step.id === id : step.name === name && !kind.includes('start')))
+        steps.push({name,id})
     }
-    agent.time = Date.now() / 1000
-    redrawSidebar()
-    if (activeAgent === agent.key) threadRefresh?.()
-  }).catch(() => {})
+    queuePaint(agent)
+    return
+  }
+  if (['message.complete','message.error','message.interrupted','session.interrupted'].includes(kind)) {
+    const text = content(payload) || content(record(payload.message)) || state.partial
+    const failure = payload.status === 'error' || kind === 'message.error'
+    const stopped = payload.status === 'interrupted' || kind.endsWith('.interrupted')
+    if (!agent.working && (!text || text === agent.last) && !failure) return
+    const reason = str(payload.error) || str(payload.failure_reason) || 'Hermes could not complete this turn.'
+    finish(agent,failure ? [text,reason].filter(Boolean).join('\n\n') : text || (stopped ? 'Stopped.' : ''))
+    return
+  }
+  if (kind === 'approval.cancelled' && Array.isArray(payload.request_ids)) {
+    const cancelled = new Set(payload.request_ids)
+    state.prompts = state.prompts?.filter(p => !cancelled.has(promptId(p)))
+    refresh(agent)
+    return
+  }
+  if (['approval.settled','clarify.settled','request.cancel','approval.cancelled','approval.resolved','approval.responded'].includes(kind))
+    dismiss(agent,promptId(payload) || promptId(event))
 }
 
-setPainted(localStorage.getItem('desk.painted') === 'true')
-render('Home')
-for (const machine of machines) void loadMachine(machine)
+onGateway(handleFrame).then(() => {
+  for (const machine of machines) void loadMachine(machine)
+}).catch(error => body.replaceChildren(el('p','muted',errorText(error))))
+
+const pendingRows = new Set<Agent>()
+function queuePaint(agent: Agent) {
+  if (pendingRows.has(agent)) return
+  pendingRows.add(agent)
+  requestAnimationFrame(() => { pendingRows.delete(agent); refresh(agent) })
+}
+
+function finish(agent: Agent, text: string) {
+  const state = thread(agent)
+  const duration = state.started ? Math.max(1,Math.round((performance.now()-state.started)/1000)) : 0
+  agent.working = false
+  agent.unread = activeAgent !== agent.key
+  agent.time = Date.now()/1000
+  if (text) {
+    agent.last = text
+    state.history = [...(state.history || []), { role:'assistant', content:text, duration, tool_calls:state.steps }]
+  } else {
+    void ensureThread(agent,false,true).then(() => {
+      const last = state.history?.at(-1)
+      if (last) agent.last = content(last)
+      refresh(agent)
+    }).catch(error => {
+      if (agent.key === activeAgent) {
+        const status = body.querySelector('.composer-status')
+        if (status) status.textContent = errorText(error)
+      }
+    })
+  }
+  state.partial = state.started = state.steps = undefined
+  refresh(agent)
+}
+
+startPaintings()

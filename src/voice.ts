@@ -50,10 +50,11 @@ export async function recordVoice(machine: Machine, profile: string) {
     recorder.start()
     const stop = () => { if (recorder.state !== 'inactive') recorder.stop() }
     const limit = window.setTimeout(stop, 60_000)
-    return async () => {
+    return async (cancel = false) => {
       window.clearTimeout(limit)
       stop()
       const blob = await recording
+      if (cancel) return ''
       if (!blob.size) throw new Error('No audio recorded.')
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()
