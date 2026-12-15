@@ -84,7 +84,7 @@ mod tests {
         assert_eq!(select(&[&first, &second, &local, &brew]), Some(first));
         assert_eq!(select(&[&second, &local, &brew]), Some(second));
         assert_eq!(select(&[&local, &brew]), Some(local));
-        assert_eq!(select(&[&brew]), Some(brew));
+        assert_eq!(select(&[&brew]).as_ref(), Some(&brew));
         assert_eq!(select(&[]), None);
     }
 }
