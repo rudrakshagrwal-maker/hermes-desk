@@ -1,15 +1,16 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod engine;
+mod platform;
 
 #[tauri::command]
 fn next_painting(previous: Option<String>) -> Option<(String, String)> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use rand::seq::SliceRandom;
-    use std::{fs, path::PathBuf};
+    use std::fs;
 
     // Only directory entries supply paths. The renderer can only exclude a name.
-    let mut dir = PathBuf::from(std::env::var_os("APPDATA")?);
+    let (mut dir, platform_parts) = platform::orca_data_dir()?;
     if !dir.is_absolute()
         || previous
             .as_ref()
@@ -17,7 +18,7 @@ fn next_painting(previous: Option<String>) -> Option<(String, String)> {
     {
         return None;
     }
-    for part in ["Orca-RA", "backgrounds", "blurred"] {
+    for part in platform_parts.iter().copied().chain(["Orca-RA", "backgrounds", "blurred"]) {
         dir.push(part);
         if !fs::symlink_metadata(&dir).ok()?.is_dir() {
             return None;

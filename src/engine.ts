@@ -1,7 +1,17 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
-export type Machine = { ssh?: string; identity?: string }
+import { isMac } from './platform'
+
+export const machineLabels = ['Lappy','Hetzner Box','Mac mini'] as const
+export type MachineLabel = typeof machineLabels[number]
+export const localMachineLabel: MachineLabel = isMac ? 'Mac mini' : 'Lappy'
+export const machineStorage: Record<MachineLabel, string> = {
+  Lappy: 'desk.lappy', 'Hetzner Box': 'desk.ssh', 'Mac mini': 'desk.mac'
+}
+
+export type Machine = { ssh?: string; identity?: string; label?: MachineLabel }
+const gatewayMachine = ({ ssh, identity }: Machine) => ({ ssh, identity })
 export type Data = Record<string, unknown>
 export const record = (value: unknown): Data =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Data : {}
@@ -9,8 +19,13 @@ export const list = (value: unknown): Data[] => Array.isArray(value) ? value.map
 export const str = (value: unknown, fallback = '') => typeof value === 'string' ? value : fallback
 export const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : 0
 export const machineId = (machine: Machine) => machine.ssh || 'local'
-export const machineLabel = ({ssh}: Machine) => !ssh ? 'Lappy'
-  : /(?:^|[.-])mac(?:[-_.]?mini)?(?:[.\d_-]|$)/i.test(ssh.split('@').pop()!) ? 'Mac mini' : 'Hetzner Box'
+export function machineLabel({ssh, label}: Machine): MachineLabel {
+  if (!ssh) return localMachineLabel
+  if (label) return label
+  const host = ssh.split('@').pop()!
+  if (/(?:^|[.-])mac(?:[-_.]?mini)?(?:[.\d_-]|$)/i.test(host)) return 'Mac mini'
+  return 'Hetzner Box'
+}
 export const preview = import.meta.env.DEV && !('__TAURI_INTERNALS__' in window) && new URLSearchParams(location.search).get('preview') === '1'
 
 export function startPaintings() {
@@ -45,15 +60,15 @@ export function startPaintings() {
 }
 
 export const rpc = (machine: Machine, method: string, params: Data = {}) =>
-  preview ? fixture(method, params, machine) : invoke<Data>('rpc', { machine, method, params })
+  preview ? fixture(method, params, machine) : invoke<Data>('rpc', { machine: gatewayMachine(machine), method, params })
 
 export const rest = (machine: Machine, path: string, profile = 'default', method = 'GET', body?: Data, query: Record<string, string> = {}) =>
   preview ? fixture(path, { profile, ...body }, machine) : invoke<Data>('rest', {
-    machine, path, profile, method, body: body ?? null, query: Object.entries(query)
+    machine: gatewayMachine(machine), path, profile, method, body: body ?? null, query: Object.entries(query)
   })
 
 export const answerClarification = (machine: Machine, request: string, answers: Data) =>
-  preview ? Promise.resolve() : invoke('answer_clarification', { machine, request, answers })
+  preview ? Promise.resolve() : invoke('answer_clarification', { machine: gatewayMachine(machine), request, answers })
 
 let demoEvent: (machine: string, frame: Data) => void
 const runs = new Map<string,number[]>()
@@ -105,10 +120,10 @@ function fixture(action: string, params: Data, machine: Machine): Promise<Data> 
       result = {}
       break
     case 'profiles.describe': result = {soul:'## Piper\n'}; break
-    case 'profiles.list': result = { profiles: machineLabel(machine) === 'Mac mini' ? demoProfiles.slice(6) : machine.ssh ? demoProfiles.slice(3,6) : demoProfiles.slice(0,3) }; break
+    case 'profiles.list': result = { profiles: machineLabel(machine) === 'Mac mini' ? demoProfiles.slice(6) : machineLabel(machine) === 'Hetzner Box' ? demoProfiles.slice(3,6) : demoProfiles.slice(0,3) }; break
     case 'session.resume': result = {execution_generation:1,session_id:params.session_id,stored_session_id:params.session_id,
       messages:params.profile === 'default' ? demoMessages : [{role:'assistant',duration:5,content:demoProfiles.find(p=>p.name===params.profile)?.canonical_session.preview}]}; break
-    case 'approval.pending': result = params.profile === 'default' && !machine.ssh ? { approvals: [{ request_id: 'preview-approval', command: 'Send this follow-up to the supplier?', session_id: 'default' }] } : {}; break
+    case 'approval.pending': result = params.profile === 'default' && machineLabel(machine) === 'Lappy' ? { approvals: [{ request_id: 'preview-approval', command: 'Send this follow-up to the supplier?', session_id: 'default' }] } : {}; break
     case 'session.create': result = {session_id:params.request_id,stored_session_id:params.request_id}; break
     case 'mcp.servers.status': result = { servers: [{ name: 'google-workspace', status: 'connected', tools: 14 }, { name: 'chrome-devtools', status: 'disabled', tools: 0 }] }; break
     case '/api/status': result = { gateway_running: true, gateway_platforms: { telegram: { state: 'connected' } } }; break

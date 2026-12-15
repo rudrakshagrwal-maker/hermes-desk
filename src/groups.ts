@@ -1,5 +1,6 @@
 import type { Agent } from './main'
-import { machineLabel, preview, type Data } from './engine'
+import { machineLabel, machineLabels, preview, type Data } from './engine'
+import { composerShortcuts, sendsComposer } from './platform'
 import { button, el, errorText, input, orb, popup } from './ui'
 import { time, timeline } from './messages'
 
@@ -124,7 +125,7 @@ export function groupChats(agents:Agent[], nav:HTMLElement, titlebar:HTMLElement
     },'primary')
     submit.disabled = true
     const list = el('div','members')
-    for (const machine of ['Lappy','Hetzner Box','Mac mini']) {
+    for (const machine of machineLabels) {
       const bots = agents.filter(a=>machineLabel(a.machine) === machine)
       if (!bots.length) continue
       list.append(el('h3','muted',machine))
@@ -174,8 +175,9 @@ export function groupChats(agents:Agent[], nav:HTMLElement, titlebar:HTMLElement
       try { await discuss(room,prompt,ask,()=>save(room),controller.signal) }
       finally { running.delete(room); update(room) }
     })
+    send.setAttribute('aria-keyshortcuts', composerShortcuts)
     text.onkeydown = e=>{
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      if (sendsComposer(e)) {
         e.preventDefault()
         if (!running.has(room)) send.click()
       }

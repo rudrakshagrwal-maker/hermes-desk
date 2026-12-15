@@ -72,7 +72,7 @@ impl Machine {
             cmd.arg("--").arg(target).arg(remote);
             cmd
         } else {
-            let mut cmd = Command::new("hermes");
+            let mut cmd = crate::platform::local_hermes();
             cmd.args(args);
             silent(&mut cmd);
             cmd

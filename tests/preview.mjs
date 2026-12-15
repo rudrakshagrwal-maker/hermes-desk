@@ -53,6 +53,8 @@ global.document={createElement:t=>new Element(t),querySelector:()=>root,body:roo
 global.localStorage={getItem:key=>localStorage[key]??null,setItem:(key,value)=>localStorage[key]=value}
 global.location={search:'?preview=1'}
 global.window=global
+const mac = process.argv.includes('--mac')
+if (mac) Object.defineProperty(global.navigator, 'userAgent', { value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X) AppleWebKit/605.1.15' })
 global.Option=class extends Element{constructor(text,value){super('option');this.value=value;this.text=text}}
 global.requestAnimationFrame=cb=>setTimeout(cb,0)
 const all=k=>[...root.walk()].filter(n=>n.localName===k||n.className.split(' ').includes(k)||n.title===k||n.textContent===k)
@@ -62,7 +64,12 @@ export const { handleFrame } = await import('../src/main.ts')
 export { all, get, wait, root }
 await wait(20)
 assert.equal(all('contact').length,7)
-const { machineLabel } = await import('../src/engine.ts')
+const { machineLabel, machineId } = await import('../src/engine.ts')
+assert.equal(machineLabel({}), mac ? 'Mac mini' : 'Lappy')
+assert.equal(machineId({}), 'local')
+assert.equal(machineLabel({ssh:'user@unusual-host', label:'Lappy'}), 'Lappy')
+assert.equal(root.dataset.platform, mac ? 'mac' : undefined)
+assert.equal(get('Send')['aria-keyshortcuts'], mac ? 'Enter Meta+Enter' : 'Enter Control+Enter')
 assert.equal(machineLabel({ssh:'user@mac-mini.local'}),'Mac mini')
 assert.equal(machineLabel({ssh:'mac@hetzner'}),'Hetzner Box')
 const groups=all('machine')
